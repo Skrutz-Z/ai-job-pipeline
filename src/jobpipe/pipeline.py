@@ -179,7 +179,9 @@ def run_pipeline(
             _, slug, native = job.id.split(":", 2)
             try:
                 questions = question_fetcher(slug, native)
-                answers, unknown = form_rows(answers, questions, profile, store)
+                answers, unknown = form_rows(
+                    answers, questions, profile, store, {"company": job.company, "title": job.title}
+                )
                 if unknown:
                     blocker = (
                         "Unknown required question(s): "
@@ -212,10 +214,10 @@ def run_pipeline(
 
 
 def form_rows(
-    base_rows: list[dict], questions: list[dict], profile, store
+    base_rows: list[dict], questions: list[dict], profile, store, context: dict | None = None
 ) -> tuple[list[dict], list[str]]:
     """Add the planned form answers, and the unanswered required questions, to the answer rows."""
-    plan, unknown = plan_answers(questions, profile, load_bank(store), load_learned(store))
+    plan, unknown = plan_answers(questions, profile, load_bank(store), load_learned(store), context)
     rows = [r for r in base_rows if not r.get("form") and not r.get("unknown")]
     rows += [
         {

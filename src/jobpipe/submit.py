@@ -375,6 +375,16 @@ def _norm_text(text: str) -> str:
 
 
 def _choose_combobox(page, selector: str, value: str) -> bool:
+    """Try twice: a dropdown sometimes ignores the first open while another one is closing."""
+    for _ in range(2):
+        if _choose_combobox_once(page, selector, value):
+            return True
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+    return False
+
+
+def _choose_combobox_once(page, selector: str, value: str) -> bool:
     """Open a dropdown by clicking its visible control and click the option whose text matches.
     Options come from that dropdown's own list (aria-controls). Typing is only a fallback to
     narrow long lists. Never presses Enter, which could submit the form."""

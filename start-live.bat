@@ -12,4 +12,4 @@ if not defined PY (
 )
 echo JobPipe is running at http://127.0.0.1:8767/ - use the tab you already have open. Leave this window open; close it to stop.
 %PY% -m jobpipe --db jobpipe-live.db serve --port 8767 --visible-browser
-pause
+if errorlevel 1 pause

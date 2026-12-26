@@ -183,3 +183,39 @@ def test_city_state_question_uses_profile_location():
         "options": [],
     }
     assert answer_for(q, PROFILE, answer_bank_defaults()) == "Princeton, NJ"
+
+
+def test_open_ended_drafted_from_summary_but_history_never_guessed():
+    from jobpipe.formfill import answer_for
+
+    bank = answer_bank_defaults() | {
+        "professional_summary": "AI engineer building production RAG systems."
+    }
+    why = {
+        "label": "Why Anthropic?",
+        "required": True,
+        "name": "q1",
+        "type": "textarea",
+        "options": [],
+    }
+    draft = answer_for(
+        why, PROFILE, bank, None, {"company": "Anthropic", "title": "Applied AI Architect"}
+    )
+    assert draft.startswith("AI engineer building production RAG systems.") and "Anthropic" in draft
+    before = {
+        "label": "Have you ever interviewed at Anthropic before?",
+        "required": True,
+        "name": "q2",
+        "type": "multi_value_single_select",
+        "options": ["Yes", "No"],
+    }
+    assert answer_for(before, PROFILE, bank) is None
+    agree = {
+        "label": "Please read the arbitration agreement below",
+        "required": True,
+        "name": "q3",
+        "type": "textarea",
+        "options": [],
+    }
+    assert answer_for(agree, PROFILE, bank) is None
+    assert answer_for(why, PROFILE, answer_bank_defaults()) is None  # no summary: nothing invented

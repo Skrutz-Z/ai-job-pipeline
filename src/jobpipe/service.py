@@ -318,7 +318,11 @@ class Automation:
                 if row is None or row["status"] != "needs_attention":
                     continue
                 rows, unknown = form_rows(
-                    json.loads(row["answers"] or "[]"), questions, self._profile(), self.store
+                    json.loads(row["answers"] or "[]"),
+                    questions,
+                    self._profile(),
+                    self.store,
+                    {"company": row["company"], "title": row["title"]},
                 )
                 blocker = ""
                 if unknown:
