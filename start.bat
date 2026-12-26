@@ -11,6 +11,5 @@ if not defined PY (
   exit /b 1
 )
 echo Starting JobPipe. Leave this window open; close it to stop.
-start "" cmd /c "timeout /t 3 >nul & start http://127.0.0.1:8766/"
 %PY% -m jobpipe --db demo.db serve --demo
 pause
