@@ -106,6 +106,12 @@ def answer_for(
         return contact.get("phone") or None
     if question["type"] == "location" or "location" in label and "city" in label:
         return (profile.locations[0] if profile.locations else "") or None
+    if re.search(
+        r"city and state|where do you (reside|live)|where are you (located|based)|current location|"
+        r"city.{0,10}state.{0,20}(reside|live)",
+        label,
+    ):
+        return (profile.locations[0] if profile.locations else "") or None
     if "country" in label:
         return _pick(opts, "United States") or "United States"
     if "linkedin" in label:

@@ -216,57 +216,80 @@ class BrowserRunner:
             page = browser.new_page()
             page.set_default_timeout(self.timeout_ms)
             try:
-                progress("opening")
-                page.goto(_apply_url(job["url"], board))
-                page.wait_for_load_state("domcontentloaded")
-                body = page.inner_text("body").lower()
-                if any(p in body for p in BLOCKER_PHRASES) and not page.query_selector(
-                    "#first_name, input[name=name]"
-                ):
-                    page.screenshot(path=shot, full_page=True)
-                    return RunResult(
-                        "needs_attention",
-                        "The page asks for a login before applying. Sign in there, then retry.",
-                        final_url=page.url,
-                        screenshot=shot,
-                    )
-                progress("filling")
-                if board == "greenhouse":
-                    problem = _fill_greenhouse(page, form, contact)
-                else:
-                    problem = _fill_lever(page, contact)
-                if problem:
-                    page.screenshot(path=shot, full_page=True)
-                    return RunResult(
-                        "needs_attention", problem, final_url=page.url, screenshot=shot
-                    )
-                progress("uploading")
-                upload = page.query_selector(
-                    "input[type=file]#resume, input[type=file][name=resume], input[type=file]"
+                return self._run_page(
+                    page,
+                    job,
+                    board,
+                    form,
+                    contact,
+                    progress,
+                    should_stop,
+                    resume_path,
+                    dry_run,
+                    shot,
                 )
-                if upload is None:
-                    return RunResult(
-                        "needs_attention",
-                        "The form has no resume upload field.",
-                        final_url=page.url,
-                    )
-                upload.set_input_files(resume_path)
-                page.wait_for_timeout(1500)
-                if dry_run:
+            except Exception as exc:  # noqa: BLE001 - report with a screenshot instead of crashing
+                try:
                     page.screenshot(path=shot, full_page=True)
-                    return RunResult(
-                        "test",
-                        "Test fill complete. Nothing was submitted.",
-                        final_url=page.url,
-                        screenshot=shot,
-                    )
-                if should_stop():
-                    return RunResult("failed", "Stopped by emergency stop before the final click.")
-                progress("submitting")
-                page.click("button[type=submit], input[type=submit]")
-                return self._await_confirmation(page, shot, progress)
+                except Exception:  # noqa: BLE001
+                    shot = ""
+                first_line = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+                return RunResult(
+                    "needs_attention",
+                    f"The form did not behave as expected: {first_line}",
+                    final_url=page.url,
+                    screenshot=shot,
+                )
             finally:
                 browser.close()
+
+    def _run_page(
+        self, page, job, board, form, contact, progress, should_stop, resume_path, dry_run, shot
+    ) -> RunResult:
+        progress("opening")
+        page.goto(_apply_url(job["url"], board))
+        page.wait_for_load_state("domcontentloaded")
+        body = page.inner_text("body").lower()
+        if any(p in body for p in BLOCKER_PHRASES) and not page.query_selector(
+            "#first_name, input[name=name]"
+        ):
+            page.screenshot(path=shot, full_page=True)
+            return RunResult(
+                "needs_attention",
+                "The page asks for a login before applying. Sign in there, then retry.",
+                final_url=page.url,
+                screenshot=shot,
+            )
+        progress("filling")
+        problem = (
+            _fill_greenhouse(page, form, contact)
+            if board == "greenhouse"
+            else _fill_lever(page, contact)
+        )
+        if problem and not dry_run:
+            page.screenshot(path=shot, full_page=True)
+            return RunResult("needs_attention", problem, final_url=page.url, screenshot=shot)
+        progress("uploading")
+        upload = page.query_selector(
+            "input[type=file]#resume, input[type=file][name=resume], input[type=file]"
+        )
+        if upload is None:
+            return RunResult(
+                "needs_attention", "The form has no resume upload field.", final_url=page.url
+            )
+        upload.set_input_files(resume_path)
+        page.wait_for_timeout(1500)
+        if dry_run:
+            page.screenshot(path=shot, full_page=True)
+            note = "Test fill complete. Nothing was submitted."
+            if problem:
+                note += " Still needed before a real submit: " + problem
+            return RunResult("test", note, final_url=page.url, screenshot=shot)
+        if should_stop():
+            return RunResult("failed", "Stopped by emergency stop before the final click.")
+        progress("submitting")
+        page.click("button[type=submit], input[type=submit]")
+        return self._await_confirmation(page, shot, progress)
 
     def _await_confirmation(self, page, shot: str, progress: Progress) -> RunResult:
         waited, asked = 0.0, False
@@ -336,24 +359,41 @@ def _captcha_challenge_visible(page) -> bool:
 
 
 def _choose_combobox(page, selector: str, value: str) -> bool:
-    el = page.query_selector(selector)
-    if el is None:
+    """Open a searchable dropdown, type the answer, and click the matching visible option.
+
+    Only options inside an open listbox that are visible count: the phone field keeps a hidden
+    country list built from the same option elements."""
+    box = page.locator(selector).first
+    if box.count() == 0:
         return False
-    el.click()
-    el.fill("")
-    el.type(str(value), delay=20)
-    page.wait_for_timeout(900)
-    option = page.query_selector('[role="option"]')
-    if option is None:
+    box.scroll_into_view_if_needed(timeout=5000)
+    box.click(timeout=5000)
+    box.fill("")
+    box.type(str(value), delay=20)
+    options = page.locator('[role="listbox"] [role="option"]:visible')
+    try:
+        options.first.wait_for(timeout=4000)
+    except Exception:  # noqa: BLE001 - nothing matched what was typed
         page.keyboard.press("Escape")
         return False
-    exact = None
-    for opt in page.query_selector_all('[role="option"]'):
-        if opt.inner_text().strip().lower() == str(value).strip().lower():
-            exact = opt
-            break
-    (exact or option).click()
+    exact = options.filter(has_text=re.compile(rf"^\s*{re.escape(str(value))}\s*$", re.I))
+    target = exact.first if exact.count() else options.first
+    target.click(timeout=5000)
+    page.wait_for_timeout(300)
     return True
+
+
+EMPTY_REQUIRED_JS = """() => [...document.querySelectorAll(
+    'input[aria-required="true"], textarea[aria-required="true"], select[aria-required="true"], input[required], textarea[required]')]
+  .filter(e => e.id && e.type !== 'file' && e.type !== 'search')
+  .filter(e => {
+    if (e.getAttribute('role') === 'combobox') {
+      const box = e.closest('[class*="container"]') || e.parentElement?.parentElement?.parentElement;
+      return !(box && box.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]'));
+    }
+    return !e.value;
+  })
+  .map(e => (document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.innerText) || e.getAttribute('aria-label') || e.id)"""
 
 
 def _fill_greenhouse(page, form: list[dict], contact: dict) -> str:
@@ -366,50 +406,55 @@ def _fill_greenhouse(page, form: list[dict], contact: dict) -> str:
         "phone": contact.get("phone", ""),
     }
     planned = {r["key"].split(":", 1)[1]: r for r in form}
+    missing: list[str] = []
     for field_id, value in basics.items():
         value = planned.get(field_id, {}).get("answer", value)
-        if value and page.query_selector(f"#{field_id}"):
-            page.fill(f"#{field_id}", str(value))
-    if (
-        page.query_selector("#country")
-        and page.get_attribute("#country", "aria-required") == "true"
-    ):
-        _choose_combobox(page, "#country", "United States")
-    missing = []
+        try:
+            if value and page.query_selector(f"#{field_id}"):
+                page.fill(f"#{field_id}", str(value), timeout=5000)
+        except Exception:  # noqa: BLE001
+            missing.append(field_id.replace("_", " "))
+    try:
+        if (
+            page.query_selector("#country")
+            and page.get_attribute("#country", "aria-required") == "true"
+        ):
+            _choose_combobox(page, "#country", "United States")
+    except Exception:  # noqa: BLE001
+        pass
     for name, row in planned.items():
         if name in basics or name in ("resume", "cover_letter"):
             continue
         value = row["answer"]
-        if name == "candidate-location" or row.get("type") == "location":
-            if not _choose_combobox(page, "#candidate-location", value):
-                missing.append(row["question"])
-            continue
-        selector = f"#{name}"
-        el = page.query_selector(selector)
-        if el is None:
-            el = page.query_selector(f'[name="{name}"]')
-            selector = f'[name="{name}"]'
-        if el is None:
+        try:
+            if name == "candidate-location" or row.get("type") == "location":
+                ok = _choose_combobox(page, "#candidate-location", value)
+            else:
+                selector = f"#{name}" if page.query_selector(f"#{name}") else f'[name="{name}"]'
+                el = page.query_selector(selector)
+                if el is None:
+                    ok = False
+                elif (el.get_attribute("role") or "") == "combobox":
+                    ok = _choose_combobox(page, selector, value)
+                elif el.evaluate("e => e.tagName") == "SELECT":
+                    el.select_option(label=str(value), timeout=5000)
+                    ok = True
+                else:
+                    el.fill(str(value), timeout=5000)
+                    ok = True
+        except Exception:  # noqa: BLE001 - one stuck field is reported by name
+            ok = False
+        if not ok:
             missing.append(row["question"])
-            continue
-        if (el.get_attribute("role") or "") == "combobox":
-            if not _choose_combobox(page, selector, value):
-                missing.append(row["question"])
-        elif el.evaluate("e => e.tagName") == "SELECT":
-            el.select_option(label=str(value))
-        else:
-            el.fill(str(value))
-    # Any required field still empty that the plan did not cover is unknown.
-    empty = page.evaluate("""() => [...document.querySelectorAll('[aria-required="true"], [required]')]
-        .filter(e => e.type !== 'file' && e.type !== 'search' && !e.value)
-        .map(e => (e.id && document.querySelector(`label[for="${e.id}"]`)?.innerText) || e.getAttribute('aria-label') || e.id || 'unlabelled field')""")
-    empty = [str(x).replace("*", "").strip() for x in empty if str(x).strip()]
+    empty = [
+        str(x).replace("*", "").strip() for x in page.evaluate(EMPTY_REQUIRED_JS) if str(x).strip()
+    ]
     problems = missing + [e for e in empty if e not in missing]
     if problems:
         return (
             "Could not fill required field(s): "
             + "; ".join(problems[:6])
-            + ". Answer them in the answer bank or on the site, then retry."
+            + ". Answer them on this card, then retry."
         )
     return ""
 

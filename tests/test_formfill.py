@@ -170,3 +170,16 @@ def test_learned_answer_unblocks_and_is_reused(services):
         question_fetcher=lambda s, j: QUESTIONS,
     )
     assert report.prepared == ["greenhouse:acme:9"]
+
+
+def test_city_state_question_uses_profile_location():
+    from jobpipe.formfill import answer_for
+
+    q = {
+        "label": "If located in the US, in what city and state do you reside?",
+        "required": True,
+        "name": "question_5",
+        "type": "input_text",
+        "options": [],
+    }
+    assert answer_for(q, PROFILE, answer_bank_defaults()) == "Princeton, NJ"
