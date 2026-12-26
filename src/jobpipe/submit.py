@@ -278,7 +278,19 @@ class BrowserRunner:
                 "needs_attention", "The form has no resume upload field.", final_url=page.url
             )
         upload.set_input_files(resume_path)
-        page.wait_for_timeout(1500)
+        file_name = Path(resume_path).name
+        try:
+            page.wait_for_function(
+                "name => document.body.innerText.includes(name)", arg=file_name, timeout=15000
+            )
+        except Exception:  # noqa: BLE001
+            page.screenshot(path=shot, full_page=True)
+            return RunResult(
+                "needs_attention",
+                "The resume did not attach on this form. Attach it on the job page, then retry.",
+                final_url=page.url,
+                screenshot=shot,
+            )
         if dry_run:
             page.screenshot(path=shot, full_page=True)
             note = "Test fill complete. Nothing was submitted."
@@ -359,17 +371,19 @@ def _captcha_challenge_visible(page) -> bool:
 
 
 def _choose_combobox(page, selector: str, value: str) -> bool:
-    """Open a searchable dropdown, type the answer, and click the matching option in that
-    dropdown's own list (found through aria-controls). Never presses Enter, which could submit."""
+    """Open a searchable dropdown by clicking its visible control, type the answer, and click the
+    matching option in that dropdown's own list (found through aria-controls). Never presses
+    Enter, which could submit the form."""
     box = page.locator(selector).first
     if box.count() == 0:
         return False
-    box.scroll_into_view_if_needed(timeout=5000)
-    box.click(timeout=5000)
+    control = box.locator("xpath=ancestor::div[contains(@class,'control')][1]")
+    target_el = control if control.count() else box
+    target_el.scroll_into_view_if_needed(timeout=5000)
+    target_el.click(timeout=5000)
     page.wait_for_timeout(300)
-    if box.is_editable():
-        box.press_sequentially(str(value), delay=25)
-        page.wait_for_timeout(500)
+    page.keyboard.type(str(value), delay=25)
+    page.wait_for_timeout(600)
     list_id = box.get_attribute("aria-controls")
     if not list_id:
         page.keyboard.press("Escape")
@@ -380,8 +394,8 @@ def _choose_combobox(page, selector: str, value: str) -> bool:
         return False
     wanted = re.compile(r"^\s*" + re.escape(str(value)) + r"\s*$", re.I)
     exact = options.filter(has_text=wanted)
-    target = exact.first if exact.count() else options.first
-    target.click(timeout=5000)
+    pick = exact.first if exact.count() else options.first
+    pick.click(timeout=5000)
     page.wait_for_timeout(300)
     return True
 
@@ -404,7 +418,7 @@ EMPTY_REQUIRED_JS = """() => [...document.querySelectorAll(
   .filter(e => e.id && e.type !== 'file' && e.type !== 'search')
   .filter(e => {
     if (e.getAttribute('role') === 'combobox') {
-      const box = e.closest('[class*="container"]') || e.parentElement?.parentElement?.parentElement;
+      const box = e.closest('[class*="select__control"], [class*="-control"]');
       return !(box && box.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]'));
     }
     return !e.value;
