@@ -76,7 +76,13 @@ def _pick(options: list[str], wanted: str) -> str | None:
     return None
 
 
-def answer_for(question: dict, profile, bank: dict[str, str]) -> str | None:
+def norm_label(label: str) -> str:
+    return " ".join("".join(ch if ch.isalnum() else " " for ch in label.lower()).split())
+
+
+def answer_for(
+    question: dict, profile, bank: dict[str, str], learned: dict | None = None
+) -> str | None:
     """Return the value for one form field, or None when nothing you entered answers it."""
     label = question["label"].lower()
     name = question["name"].lower()
@@ -86,6 +92,10 @@ def answer_for(question: dict, profile, bank: dict[str, str]) -> str | None:
 
     if name in FILE_FIELDS:
         return "<file>" if name == "resume" else ("" if not question["required"] else "<cover>")
+    saved = (learned or {}).get(norm_label(question["label"]))
+    if saved:
+        # An answer you gave before for this exact question.
+        return (_pick(opts, saved) if opts else saved) or saved
     if name == "first_name" or "first name" in label:
         return first or None
     if name == "last_name" or "last name" in label:
@@ -139,11 +149,11 @@ def answer_for(question: dict, profile, bank: dict[str, str]) -> str | None:
 
 
 def plan_answers(
-    questions: list[dict], profile, bank: dict[str, str]
+    questions: list[dict], profile, bank: dict[str, str], learned: dict | None = None
 ) -> tuple[list[dict], list[str]]:
     plan, unknown = [], []
     for q in questions:
-        value = answer_for(q, profile, bank)
+        value = answer_for(q, profile, bank, learned)
         if value is None:
             if q["required"]:
                 unknown.append(q["label"])

@@ -372,7 +372,7 @@ function render(){
     <div style="margin-top:6px">${fmt(c.ready)} ready · ${fmt(c.exc)} need attention</div>
     <div>Daily cap ${esc(S.rules.daily_cap)} · min score ${esc(S.rules.min_score)}</div>`;
   const views = {overview:viewOverview, ready:viewReady, exceptions:viewExceptions, jobs:viewJobs, applications:viewApplications, activity:viewActivity, profile:viewProfile, automation:viewAutomation, settings:viewSettings};
-  const sig = view + "|" + JSON.stringify([S.automation.state, S.automation.pending, S.automation.running_pipeline, S.automation.filler, S.rules, S.resume, S.has_base_resume, S.profile, S.answer_bank, c, S.digest, S.runs[0] ? [S.runs[0].id, S.runs[0].status] : null, S.applications.map(x => [x.id, x.status, x.blocker, x.test, x.screenshot])]);
+  const sig = view + "|" + JSON.stringify([S.automation.state, S.automation.pending, S.automation.running_pipeline, S.automation.filler, S.rules, S.resume, S.has_base_resume, S.profile, S.answer_bank, S.learned, c, S.digest, S.runs[0] ? [S.runs[0].id, S.runs[0].status] : null, S.applications.map(x => [x.id, x.status, x.blocker, x.test, x.screenshot])]);
   const active = document.activeElement;
   const typing = active && ["INPUT","TEXTAREA","SELECT"].includes(active.tagName) && $("#view").contains(active);
   if(typing && sig.split("|")[0] === lastSig.split("|")[0]) { updateLive(); return; }
@@ -486,7 +486,8 @@ function appCard(a, opts){
       </div>
     </div>
     ${a.status==="submitting"||a.step&&a.step!=="queued"&&a.status!=="prepared"||a.status==="needs_attention"||a.status==="failed"||a.status==="confirmed"||a.status==="submitted" ? `<div class="stepper" data-live-step="${esc(a.id)}">${stepper(a)}</div>` : ""}
-    ${a.blocker ? `<div class="alert bad"><div><b>${a.status==="needs_attention"?"Needs your attention":"Failed"}</b><span>${esc(a.blocker)}</span></div></div>` : ""}
+    ${a.blocker ? `<div class="alert bad"><div><b>${a.status==="needs_attention"?"Needs your attention":"Failed"}</b><span>${esc(a.blocker)}</span></div>${a.url ? `<a class="btn sm" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open job page</a>` : ""}</div>` : ""}
+    ${unknownForm(a)}
     ${a.confirmation ? `<div class="small mut">Confirmation: <span style="color:var(--text)">${esc(a.confirmation)}</span> · ${when(a.submitted_at)}</div>` : ""}
     ${opts.answers ? `<details><summary class="mut" style="cursor:pointer">Answers that will be submitted (${(a.answers||[]).length})</summary><div class="answers" style="margin-top:8px">${answers}</div></details>` : ""}
     ${opts.cover ? `<details><summary class="mut" style="cursor:pointer">Cover note</summary><pre class="diff" style="white-space:pre-wrap;max-height:200px">${esc(a.cover)}</pre></details>` : ""}
@@ -502,6 +503,16 @@ function appCard(a, opts){
     ${a.test ? `<div class="small mut">Last test fill: ${esc(a.test.replace("|", " — "))}</div>` : ""}
     <div>
     </div></div>`;
+}
+function unknownForm(a){
+  const qs = (a.answers||[]).filter(x => x.unknown);
+  if(!qs.length || a.status!=="needs_attention") return "";
+  return `<div class="card" style="padding:12px;background:var(--surface2)" data-qform="${esc(a.id)}">
+    <div class="small mut" style="margin-bottom:8px">Answer once. These are remembered and used for every later application that asks the same question.</div>
+    ${qs.map((q,i) => `<div class="field" style="margin-bottom:8px"><label for="q-${esc(a.id)}-${i}">${esc(q.question)}</label>
+      ${(q.options||[]).length ? `<select class="input" id="q-${esc(a.id)}-${i}" data-q="${esc(q.question)}"><option value="">Choose…</option>${q.options.map(o => `<option>${esc(o)}</option>`).join("")}</select>`
+        : `<textarea class="input" rows="2" id="q-${esc(a.id)}-${i}" data-q="${esc(q.question)}"></textarea>`}</div>`).join("")}
+    <button class="btn primary sm" data-act="answer-qs" data-id="${esc(a.id)}">Save answers and recheck</button></div>`;
 }
 function viewReady(){
   const items = S.ready.concat(S.applications.filter(x => x.status==="submitting"));
@@ -618,6 +629,8 @@ function viewProfile(){
       </div>
       <div class="toolbar" style="margin-top:12px"><button class="btn primary" data-act="save-profile">Save profile</button></div></div>
   </div>
+  <div class="card"><h3>Answers you've given on application forms</h3><div class="sub">Used automatically whenever a form asks the same question. Remove one to be asked again.</div>
+    ${(S.learned||[]).map(x => `<div class="rowline"><div style="min-width:0"><b>${esc(x.label)}</b><div class="small mut">${esc(x.answer)}</div></div><button class="btn sm ghost" data-act="forget-answer" data-label="${esc(x.label)}">Remove</button></div>`).join("") || `<div class="small mut">None yet. When an application asks something new, answer it on its Exceptions card.</div>`}</div>
   <div class="card"><h3>Answer bank</h3><div class="sub">Used for every application. Anything empty is flagged as needing your answer. Work authorization is fixed to the text you approved.</div>
     <div class="form">${answerInputs}</div><div class="toolbar" style="margin-top:12px"><button class="btn primary" data-act="save-answers">Save answers</button></div></div>`;
 }
@@ -674,6 +687,8 @@ function viewSettings(){
       <div class="toolbar"><button class="btn primary" data-act="demo-run">Load demo run</button><button class="btn danger" data-act="demo-clear">Clear demo data</button></div>
       <div class="small mut" style="margin-top:10px">Demo status: ${S.demo_loaded?"loaded":"not loaded"}.</div></div>
   </div>
+  <div class="card"><h3>Server</h3><div class="sub">Stop JobPipe from here, for example before an update. Start it again with start-live.bat.</div>
+    <button class="btn danger" data-act="shutdown">Stop server</button></div>
   <div class="card"><h3>Safety</h3>
     <div class="small mut">Submissions start only from a Submit click. Login pages, CAPTCHAs, unknown required questions and platforms without an automated route stop only that application. The server listens on 127.0.0.1 only and checks a per-run token on every request. Credentials are read from environment variables, never stored in the database.</div></div>`;
 }
@@ -761,6 +776,15 @@ const ACT = {
     if(r.data.error){ toast(r.data.error, "bad"); if(/boards/.test(r.data.error)) go("automation"); return; }
     watchRun = before; toast("Run started: reading the company boards and each job's form. This can take a few minutes.", "info"); load(true);
   },
+  "answer-qs": async el => {
+    const box = document.querySelector(`[data-qform="${CSS.escape(el.dataset.id)}"]`);
+    const answers = {}; box.querySelectorAll("[data-q]").forEach(f => { if(f.value.trim()) answers[f.dataset.q] = f.value.trim(); });
+    const r = await api("answer_questions", {answers});
+    toast(r.data.error || `Saved ${r.data.saved} answer(s). Rechecking ${r.data.rechecking} blocked application(s)…`, r.data.error ? "bad" : "ok");
+    lastSig = ""; load(true);
+  },
+  "forget-answer": async el => { await api("forget_answer", {label: el.dataset.label}); toast("Answer removed.", "info"); lastSig = ""; load(true); },
+  "shutdown": async () => { const ok = await confirmBox("Stop the server?", "JobPipe stops until you double-click start-live.bat again.", "Stop server"); if(ok){ await api("shutdown"); toast("Server stopping.", "info"); } },
   "install-filler": async () => { const r = await api("install_filler"); toast(r.data.error || "Installing the form filler. This takes a few minutes.", r.data.error ? "bad" : "info"); load(true); },
   "test-fill": async el => { const r = await api("test_fill", {job_id: el.dataset.id}); toast(r.data.error || "Test fill started in a browser window. Nothing will be submitted.", r.data.error ? "bad" : "info"); load(true); },
   "toggle-theme": () => setTheme(theme === "dark" ? "light" : "dark"),

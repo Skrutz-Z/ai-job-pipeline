@@ -283,6 +283,52 @@ class Automation:
                 self.store.update_application(row["id"], screenshot=result.screenshot)
             self.store.set_setting(f"test:{row['id']}", f"{result.state}|{detail}")
 
+    def answer_questions(self, answers: dict[str, str]) -> dict:
+        """Remember your answers, then re-check every application blocked on unknown questions."""
+        from .answers import save_learned
+
+        with self.lock:
+            saved = save_learned(self.store, answers)
+            self.store.log_event(
+                None, "answers-learned", f"{saved} answer(s) saved for future forms", actor="you"
+            )
+            blocked = [
+                r["id"]
+                for r in self.store.by_status("needs_attention")
+                if (r["blocker"] or "").startswith("Unknown required question")
+            ]
+        threading.Thread(target=self._replan, args=(blocked,), daemon=True).start()
+        return {"ok": True, "saved": saved, "rechecking": len(blocked)}
+
+    def _replan(self, job_ids: list[str]) -> None:
+        from .pipeline import form_rows
+
+        for job_id in job_ids:
+            if not job_id.startswith("greenhouse:"):
+                continue
+            _, slug, native = job_id.split(":", 2)
+            try:
+                questions = self.question_fetcher(slug, native)
+            except Exception as exc:  # noqa: BLE001
+                with self.lock:
+                    self.store.log_event(job_id, "re-plan-failed", str(exc)[:200])
+                continue
+            with self.lock:
+                row = self.store.get_application(job_id)
+                if row is None or row["status"] != "needs_attention":
+                    continue
+                rows, unknown = form_rows(
+                    json.loads(row["answers"] or "[]"), questions, self._profile(), self.store
+                )
+                blocker = ""
+                if unknown:
+                    blocker = (
+                        "Unknown required question(s): "
+                        + "; ".join(unknown[:6])
+                        + ". Answer them on this card once; your answers are remembered for later applications."
+                    )
+                self.store.reprepare(job_id, rows, blocker)
+
     def demo_run(self) -> dict:
         with self.lock:
             if self._running_pipeline:

@@ -403,6 +403,19 @@ class Store:
         self.log_event(job_id, kind, reason or confirmation or "submitted", actor="automation")
         self.conn.commit()
 
+    def reprepare(self, job_id: str, answers: list, blocker: str) -> None:
+        """Re-plan a blocked application after you answered its questions."""
+        status = NEEDS_ATTENTION if blocker else PREPARED
+        self.conn.execute(
+            "UPDATE applications SET answers=?, blocker=?, status=?, step='', updated=? "
+            "WHERE job_id=? AND status IN (?,?)",
+            (json.dumps(answers), blocker, status, _today(), job_id, NEEDS_ATTENTION, FAILED),
+        )
+        self.log_event(
+            job_id, "re-planned", blocker or "all questions answered; ready to submit", actor="you"
+        )
+        self.conn.commit()
+
     def skip(self, job_id: str, detail: str, actor: str = "you") -> None:
         self.conn.execute(
             "UPDATE applications SET status=?, updated=? WHERE job_id=? AND status IN (?,?,?)",

@@ -18,7 +18,7 @@ from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .answers import load_bank
+from .answers import learned_entries, load_bank
 from .outcomes import parse_mbox_text, parse_message, process_message, rejection_analysis
 from .pipeline import run_pipeline
 from .profile import ANSWER_KEYS, ANSWER_QUESTIONS, Profile, answer_bank_defaults
@@ -170,6 +170,7 @@ class Controller:
             "profile": self._profile().to_dict(),
             "base_resume": self.store.get_document("base_resume", ""),
             "answer_bank": load_bank(self.store),
+            "learned": learned_entries(self.store),
             "answer_questions": [{"key": k, "question": q} for k, q, _ in ANSWER_QUESTIONS],
             "resume": {"name": self._resume_name()},
             "has_base_resume": bool(self.store.get_document("base_resume", "").strip()),
@@ -407,6 +408,19 @@ class Controller:
                 "ok": True,
                 "message": "Server stopping. Start it again with start-live.bat.",
             }
+        if action == "answer_questions":
+            answers = {
+                str(k)[:300]: str(v)[:2000] for k, v in dict(body.get("answers", {})).items()
+            }
+            if not answers:
+                return 400, {"error": "Type at least one answer."}
+            return 200, a.answer_questions(answers)
+        if action == "forget_answer":
+            from .answers import save_learned
+
+            with self.lock:
+                save_learned(self.store, {str(body.get("label", "")): ""})
+            return 200, {"ok": True}
         if action == "install_filler":
             result = a.install_form_filler()
             return (200 if result["ok"] else 409), result

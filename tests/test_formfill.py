@@ -137,3 +137,36 @@ def test_run_now_refuses_without_boards(services):
     _, automation, _ = services
     result = automation.run_now("x")
     assert result["ok"] is False and "boards" in result["error"]
+
+
+def test_learned_answer_unblocks_and_is_reused(services):
+    from jobpipe.answers import save_learned
+
+    store, _, _ = services
+    rules = store.rules() | {"known_sponsors": ["acme"], "min_score": 50}
+    run_pipeline(
+        store,
+        PROFILE,
+        [_gh_job()],
+        rules=rules,
+        browser_route=True,
+        question_fetcher=lambda s, j: QUESTIONS,
+    )
+    assert store.get_application("greenhouse:acme:1")["status"] == "needs_attention"
+    save_learned(
+        store,
+        {
+            "Why do you want to work here?": "I build production RAG systems.",
+            "LinkedIn Profile": "https://linkedin.com/in/example",
+        },
+    )
+    other = Job(**{**_gh_job().__dict__, "id": "greenhouse:acme:9", "title": "RAG Engineer"})
+    report = run_pipeline(
+        store,
+        PROFILE,
+        [other],
+        rules=rules,
+        browser_route=True,
+        question_fetcher=lambda s, j: QUESTIONS,
+    )
+    assert report.prepared == ["greenhouse:acme:9"]

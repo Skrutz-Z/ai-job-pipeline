@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from .answers import answer_rows_for, load_bank
+from .answers import answer_rows_for, load_bank, load_learned
 from .formfill import plan_answers
 from .profile import Profile, cover_letter, tailor_resume
 from .scoring import assess
@@ -179,23 +179,12 @@ def run_pipeline(
             _, slug, native = job.id.split(":", 2)
             try:
                 questions = question_fetcher(slug, native)
-                plan, unknown = plan_answers(questions, profile, load_bank(store))
-                answers = answers + [
-                    {
-                        "key": f"form:{p['name']}",
-                        "question": p["label"],
-                        "answer": p["value"],
-                        "needs_you": False,
-                        "form": True,
-                        "type": p["type"],
-                    }
-                    for p in plan
-                ]
+                answers, unknown = form_rows(answers, questions, profile, store)
                 if unknown:
                     blocker = (
                         "Unknown required question(s): "
                         + "; ".join(unknown[:6])
-                        + (". Add the answer in the answer bank, then retry.")
+                        + ". Answer them on this card once; your answers are remembered for later applications."
                     )
             except Exception as exc:  # noqa: BLE001 - a form we cannot read is an exception, not a crash
                 blocker = f"Could not read this job's application form: {exc}"[:300]
@@ -220,6 +209,40 @@ def run_pipeline(
         open_slots -= 1
     store.set_setting("last_run_at", datetime.now().isoformat(timespec="seconds"))
     return report
+
+
+def form_rows(
+    base_rows: list[dict], questions: list[dict], profile, store
+) -> tuple[list[dict], list[str]]:
+    """Add the planned form answers, and the unanswered required questions, to the answer rows."""
+    plan, unknown = plan_answers(questions, profile, load_bank(store), load_learned(store))
+    rows = [r for r in base_rows if not r.get("form") and not r.get("unknown")]
+    rows += [
+        {
+            "key": f"form:{p['name']}",
+            "question": p["label"],
+            "answer": p["value"],
+            "needs_you": False,
+            "form": True,
+            "type": p["type"],
+        }
+        for p in plan
+    ]
+    by_label = {q["label"]: q for q in questions}
+    rows += [
+        {
+            "key": f"unknown:{by_label[label]['name']}",
+            "question": label,
+            "answer": "",
+            "needs_you": True,
+            "unknown": True,
+            "type": by_label[label]["type"],
+            "options": by_label[label].get("options", []),
+        }
+        for label in unknown
+        if label in by_label
+    ]
+    return rows, unknown
 
 
 def _is_known_sponsor(company: str, job_id: str, rules: dict) -> bool:
