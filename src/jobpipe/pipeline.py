@@ -15,7 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from .answers import answer_rows_for
+from .answers import answer_rows_for, load_bank
+from .formfill import plan_answers
 from .profile import Profile, cover_letter, tailor_resume
 from .scoring import assess
 from .sources import Job
@@ -80,6 +81,8 @@ def run_pipeline(
     today: date | None = None,
     errors: list[str] | None = None,
     run_id: int | None = None,
+    question_fetcher=None,
+    has_resume_file: bool = True,
 ) -> RunReport:
     rules = rules or store.rules()
     report = RunReport(discovered=len(jobs), errors=list(errors or []))
@@ -113,10 +116,22 @@ def run_pipeline(
                 report.reject_reasons[reason] = report.reject_reasons.get(reason, 0) + 1
             continue
 
-        if result.sponsorship == "Unknown":
+        if result.sponsorship == "Unknown" and _is_known_sponsor(job.company, job.id, rules):
+            # Employer-level evidence from your sponsor list, shown as such.
+            result.sponsorship = "Likely"
+            result.sponsorship_evidence = (
+                f"{job.company} is on your list of employers with past H-1B filings. "
+                "The posting itself does not mention sponsorship."
+            )
+            result.breakdown["sponsorship"] = 7
+            result.notes["sponsorship"] = "Likely (employer H-1B history)"
+            result.total = min(sum(result.breakdown.values()), 100)
+        if result.sponsorship == "Unknown" and not rules.get("include_unknown_sponsorship"):
             store.add_job(job, result.to_dict(), "check", key, run_id=run_id)
             report.unknown_sponsorship += 1
             continue
+        if result.sponsorship == "Unknown":
+            allowed = allowed | {"Unknown"}
         if result.sponsorship not in allowed or result.total < rules["min_score"]:
             store.add_job(job, result.to_dict(), "below", key, run_id=run_id)
             report.below += 1
@@ -137,13 +152,42 @@ def run_pipeline(
             blocker = "Answer bank incomplete: " + ", ".join(
                 a["question"] for a in answers if a["key"] in REQUIRED_ANSWERS and a["needs_you"]
             )
-        elif not base_resume.strip() and not job.demo:
-            blocker = "No base resume text: paste your resume in Resume & Profile"
+        elif route == "browser" and not has_resume_file:
+            blocker = "No resume file uploaded: add it in Resume & Profile, then retry"
         elif route == "manual":
             blocker = (
                 "No automated route for this platform. Automated submission is supported for "
                 "Greenhouse and Lever only (turn on the browser route in Automation)."
             )
+        if (
+            not blocker
+            and route == "browser"
+            and question_fetcher
+            and job.id.startswith("greenhouse:")
+        ):
+            _, slug, native = job.id.split(":", 2)
+            try:
+                questions = question_fetcher(slug, native)
+                plan, unknown = plan_answers(questions, profile, load_bank(store))
+                answers = answers + [
+                    {
+                        "key": f"form:{p['name']}",
+                        "question": p["label"],
+                        "answer": p["value"],
+                        "needs_you": False,
+                        "form": True,
+                        "type": p["type"],
+                    }
+                    for p in plan
+                ]
+                if unknown:
+                    blocker = (
+                        "Unknown required question(s): "
+                        + "; ".join(unknown[:6])
+                        + (". Add the answer in the answer bank, then retry.")
+                    )
+            except Exception as exc:  # noqa: BLE001 - a form we cannot read is an exception, not a crash
+                blocker = f"Could not read this job's application form: {exc}"[:300]
         status = NEEDS_ATTENTION if blocker else PREPARED
         store.create_application(
             job.id,
@@ -151,7 +195,9 @@ def run_pipeline(
             cover,
             tailored,
             diff,
-            resume_variant=f"tailored-{key[:8]}" if tailored else "base",
+            resume_variant=f"tailored-{key[:8]}"
+            if tailored.strip()
+            else "uploaded resume (not tailored)",
             answers=answers,
             blocker=blocker,
             route=route,
@@ -163,6 +209,14 @@ def run_pipeline(
         open_slots -= 1
     store.set_setting("last_run_at", datetime.now().isoformat(timespec="seconds"))
     return report
+
+
+def _is_known_sponsor(company: str, job_id: str, rules: dict) -> bool:
+    slug = job_id.split(":")[1] if job_id.count(":") >= 2 else ""
+    names = {company.lower().strip(), slug.lower()}
+    norm = lambda t: "".join(ch for ch in t.lower() if ch.isalnum())  # noqa: E731
+    known = {norm(k) for k in rules.get("known_sponsors", []) if k.strip()}
+    return any(norm(n) in known for n in names if n)
 
 
 def _bank_complete(rows: list[dict]) -> bool:

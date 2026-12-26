@@ -76,6 +76,8 @@ DEFAULT_RULES = {
     "boards": {"greenhouse": [], "lever": [], "ashby": [], "workable": [], "smartrecruiters": []},
     "run_time": "08:00",
     "max_posting_age_days": 30,
+    "known_sponsors": [],
+    "include_unknown_sponsorship": False,
 }
 
 SCHEMA = """

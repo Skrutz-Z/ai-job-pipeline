@@ -39,7 +39,7 @@ MAX_BODY_BYTES = 200_000
 MAX_RESUME_BYTES = 5 * 1024 * 1024
 MAX_RESUME_BODY_BYTES = 8 * 1024 * 1024
 RESUME_TYPES = {".pdf": b"%PDF", ".docx": b"PK\x03\x04"}
-RULE_LIMITS = {"min_score": (0, 100), "daily_cap": (1, 25)}
+RULE_LIMITS = {"min_score": (0, 100), "daily_cap": (1, 200)}
 
 
 class ResumeError(ValueError):
@@ -79,7 +79,15 @@ def clean_rules(raw: dict, current: dict) -> dict:
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(raw["run_time"])):
             raise ValueError("run_time must be HH:MM")
         out["run_time"] = str(raw["run_time"])
-    for key in ("excluded_companies", "excluded_keywords", "target_roles", "locations"):
+    if "include_unknown_sponsorship" in raw:
+        out["include_unknown_sponsorship"] = bool(raw["include_unknown_sponsorship"])
+    for key in (
+        "excluded_companies",
+        "excluded_keywords",
+        "target_roles",
+        "locations",
+        "known_sponsors",
+    ):
         if key in raw:
             out[key] = [str(x).strip()[:120] for x in raw[key] if str(x).strip()][:100]
     if "boards" in raw:
@@ -134,6 +142,12 @@ class Controller:
                 "last_run": dict(last) if last else None,
                 "busy_job": self.automation._busy_job,
                 "pending": sorted(self.automation.pending),
+                "running_pipeline": self.automation._running_pipeline,
+                "filler": {
+                    "installed": self.automation.filler_installed(),
+                    "status": self.store.get_setting("filler_status", ""),
+                    "log": self.store.get_setting("filler_log", "")[-1200:],
+                },
             },
             "rules": self.store.rules(),
             "demo_loaded": bool(self.store.get_document("demo_seeded")),
@@ -157,6 +171,7 @@ class Controller:
             "answer_bank": load_bank(self.store),
             "answer_questions": [{"key": k, "question": q} for k, q, _ in ANSWER_QUESTIONS],
             "resume": {"name": self._resume_name()},
+            "has_base_resume": bool(self.store.get_document("base_resume", "").strip()),
             "work_auth_text": WORK_AUTH_ANSWER,
         }
 
@@ -227,6 +242,7 @@ class Controller:
             "events": [dict(e) for e in self.store.events_for(r["id"])],
             "attempt_log": [dict(a) for a in self.store.attempts_for(r["id"])[:5]],
             "messages": [dict(m) for m in self.store.messages(r["id"])],
+            "test": self.store.get_setting(f"test:{r['id']}", ""),
             "packet": {
                 "company": r["company"],
                 "title": r["title"],
@@ -380,6 +396,12 @@ class Controller:
             return 200, {"ok": True}
         if action == "run_now":
             result = a.run_now("manual")
+            return (200 if result["ok"] else 409), result
+        if action == "install_filler":
+            result = a.install_form_filler()
+            return (200 if result["ok"] else 409), result
+        if action == "test_fill":
+            result = a.test_fill(str(body.get("job_id", "")))
             return (200 if result["ok"] else 409), result
         if action == "demo_run":
             result = a.demo_run()

@@ -31,6 +31,9 @@ from urllib.parse import urlparse
 
 CONFIRMATION_PHRASES = (
     "thank you for applying",
+    "thanks for your application",
+    "your application has been submitted",
+    "application has been received",
     "thanks for applying",
     "application submitted",
     "we have received your application",
@@ -161,7 +164,9 @@ class DemoRunner:
 
 
 class BrowserRunner:
-    """Greenhouse and Lever only. Playwright fills the form and clicks Submit when you asked."""
+    """Greenhouse (and a basic Lever path). Fills the form from the prepared answers and, unless
+    dry_run is set, clicks Submit. It never tries to get past a CAPTCHA: when a challenge appears
+    in the visible window it waits for you to solve it there, up to captcha_wait_s seconds."""
 
     name = "browser"
 
@@ -170,10 +175,12 @@ class BrowserRunner:
         screenshots: str | Path = "screenshots",
         headless: bool = True,
         timeout_ms: int = 30000,
+        captcha_wait_s: int = 300,
     ) -> None:
         self.screenshots = Path(screenshots)
         self.headless = headless
         self.timeout_ms = timeout_ms
+        self.captcha_wait_s = captcha_wait_s
 
     def run(
         self,
@@ -183,6 +190,7 @@ class BrowserRunner:
         progress: Progress,
         should_stop: StopCheck,
         resume_path: str = "",
+        dry_run: bool = False,
     ) -> RunResult:
         board = board_of(job.get("url", ""))
         if board is None:
@@ -192,67 +200,50 @@ class BrowserRunner:
         except ImportError:
             return RunResult(
                 "failed",
-                "Playwright is not installed here: pip install playwright && "
-                "playwright install chromium. Retry after installing it.",
+                "The form filler is not installed. Use Install form filler in Automation, then retry.",
+            )
+        if not resume_path or not Path(resume_path).is_file():
+            return RunResult(
+                "needs_attention",
+                "No resume file uploaded. Add it in Resume & Profile, then retry.",
             )
         self.screenshots.mkdir(parents=True, exist_ok=True)
         shot = str(self.screenshots / f"{job['id'].replace(':', '_').replace('/', '_')}.png")
-        answers = {a["key"]: a["answer"] for a in packet.get("answer_rows", [])}
+        rows = packet.get("answer_rows", [])
+        form = [r for r in rows if r.get("form")]
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=self.headless)
             page = browser.new_page()
+            page.set_default_timeout(self.timeout_ms)
             try:
                 progress("opening")
-                page.goto(_apply_url(job["url"], board), timeout=self.timeout_ms)
+                page.goto(_apply_url(job["url"], board))
+                page.wait_for_load_state("domcontentloaded")
                 body = page.inner_text("body").lower()
-                if any(p in body for p in BLOCKER_PHRASES):
+                if any(p in body for p in BLOCKER_PHRASES) and not page.query_selector(
+                    "#first_name, input[name=name]"
+                ):
                     page.screenshot(path=shot, full_page=True)
                     return RunResult(
                         "needs_attention",
-                        "The page asks for a login or a CAPTCHA. Complete it on the company "
-                        "site, then retry from here.",
+                        "The page asks for a login before applying. Sign in there, then retry.",
                         final_url=page.url,
                         screenshot=shot,
                     )
                 progress("filling")
-                unknown = []
-                fills: list[tuple[str, str]] = []
-                for el in page.query_selector_all(
-                    "input[required], textarea[required], select[required]"
-                ):
-                    el_type = (el.get_attribute("type") or "").lower()
-                    if el_type == "file":
-                        continue
-                    label = _label_for(page, el)
-                    value = match_known_field(label, _contact_fields(contact), answers)
-                    if value is None or not str(value).strip():
-                        unknown.append(label or "unlabelled required field")
-                    else:
-                        fills.append(
-                            (
-                                el.evaluate(
-                                    "e => e.id ? '#' + e.id : e.name ? '[name=\"' + e.name + '\"]' : ''"
-                                ),
-                                value,
-                            )
-                        )
-                if unknown:
+                if board == "greenhouse":
+                    problem = _fill_greenhouse(page, form, contact)
+                else:
+                    problem = _fill_lever(page, contact)
+                if problem:
                     page.screenshot(path=shot, full_page=True)
                     return RunResult(
-                        "needs_attention",
-                        "Unknown required question(s): "
-                        + "; ".join(unknown[:5])
-                        + ". Answer them in the packet, then retry.",
-                        final_url=page.url,
-                        screenshot=shot,
+                        "needs_attention", problem, final_url=page.url, screenshot=shot
                     )
                 progress("uploading")
-                if not resume_path:
-                    return RunResult(
-                        "needs_attention",
-                        "No resume file is uploaded. Add one in Resume & Profile.",
-                    )
-                upload = page.query_selector("input[type=file]")
+                upload = page.query_selector(
+                    "input[type=file]#resume, input[type=file][name=resume], input[type=file]"
+                )
                 if upload is None:
                     return RunResult(
                         "needs_attention",
@@ -260,38 +251,186 @@ class BrowserRunner:
                         final_url=page.url,
                     )
                 upload.set_input_files(resume_path)
-                for selector, value in fills:
-                    if selector:
-                        el = page.query_selector(selector)
-                        if el is not None:
-                            el.fill(str(value))
+                page.wait_for_timeout(1500)
+                if dry_run:
+                    page.screenshot(path=shot, full_page=True)
+                    return RunResult(
+                        "test",
+                        "Test fill complete. Nothing was submitted.",
+                        final_url=page.url,
+                        screenshot=shot,
+                    )
                 if should_stop():
                     return RunResult("failed", "Stopped by emergency stop before the final click.")
                 progress("submitting")
-                page.click("button[type=submit], input[type=submit]", timeout=self.timeout_ms)
-                page.wait_for_load_state("networkidle", timeout=self.timeout_ms)
-                after = page.inner_text("body")
-                low = after.lower()
+                page.click("button[type=submit], input[type=submit]")
+                return self._await_confirmation(page, shot, progress)
+            finally:
+                browser.close()
+
+    def _await_confirmation(self, page, shot: str, progress: Progress) -> RunResult:
+        waited, asked = 0.0, False
+        while waited <= self.captcha_wait_s:
+            page.wait_for_timeout(2000)
+            waited += 2
+            text = page.inner_text("body")
+            low = text.lower()
+            for phrase in CONFIRMATION_PHRASES:
+                if phrase in low:
+                    idx = low.index(phrase)
+                    page.screenshot(path=shot, full_page=True)
+                    return RunResult(
+                        "confirmed",
+                        confirmation=" ".join(text[idx : idx + 140].split()),
+                        final_url=page.url,
+                        screenshot=shot,
+                    )
+            if "/confirmation" in page.url:
                 page.screenshot(path=shot, full_page=True)
-                for phrase in CONFIRMATION_PHRASES:
-                    if phrase in low:
-                        idx = low.index(phrase)
-                        return RunResult(
-                            "confirmed",
-                            confirmation=" ".join(after[idx : idx + 120].split()),
-                            final_url=page.url,
-                            screenshot=shot,
-                        )
-                # Submit was clicked but no confirmation is visible. Do not retry automatically.
                 return RunResult(
-                    "needs_attention",
-                    "Submit was clicked but no confirmation text appeared. Check the company "
-                    "site before retrying, so the application is not sent twice.",
+                    "confirmed",
+                    confirmation="Confirmation page reached",
                     final_url=page.url,
                     screenshot=shot,
                 )
-            finally:
-                browser.close()
+            if _captcha_challenge_visible(page):
+                if self.headless:
+                    page.screenshot(path=shot, full_page=True)
+                    return RunResult(
+                        "needs_attention",
+                        "A CAPTCHA challenge appeared. Start JobPipe with start-live.bat (visible browser) "
+                        "and retry, then solve it in the window that opens.",
+                        final_url=page.url,
+                        screenshot=shot,
+                    )
+                if not asked:
+                    progress("waiting for you: solve the CAPTCHA in the browser window")
+                    asked = True
+                continue
+            if waited >= 30 and not asked:
+                break
+        page.screenshot(path=shot, full_page=True)
+        return RunResult(
+            "needs_attention",
+            "Submit was clicked but no confirmation appeared. Check the company site or your email "
+            "before retrying, so the application is not sent twice.",
+            final_url=page.url,
+            screenshot=shot,
+        )
+
+
+def _captcha_challenge_visible(page) -> bool:
+    for frame_sel in (
+        'iframe[src*="recaptcha/api2/bframe"]',
+        'iframe[src*="recaptcha/enterprise/bframe"]',
+        'iframe[src*="hcaptcha.com"][title*="challenge" i]',
+    ):
+        for el in page.query_selector_all(frame_sel):
+            try:
+                box = el.bounding_box()
+            except Exception:  # noqa: BLE001
+                box = None
+            if box and box["width"] > 50 and box["height"] > 50:
+                return True
+    return False
+
+
+def _choose_combobox(page, selector: str, value: str) -> bool:
+    el = page.query_selector(selector)
+    if el is None:
+        return False
+    el.click()
+    el.fill("")
+    el.type(str(value), delay=20)
+    page.wait_for_timeout(900)
+    option = page.query_selector('[role="option"]')
+    if option is None:
+        page.keyboard.press("Escape")
+        return False
+    exact = None
+    for opt in page.query_selector_all('[role="option"]'):
+        if opt.inner_text().strip().lower() == str(value).strip().lower():
+            exact = opt
+            break
+    (exact or option).click()
+    return True
+
+
+def _fill_greenhouse(page, form: list[dict], contact: dict) -> str:
+    page.wait_for_selector("#first_name")
+    first, last = _split_name(contact.get("name", ""))
+    basics = {
+        "first_name": first,
+        "last_name": last,
+        "email": contact.get("email", ""),
+        "phone": contact.get("phone", ""),
+    }
+    planned = {r["key"].split(":", 1)[1]: r for r in form}
+    for field_id, value in basics.items():
+        value = planned.get(field_id, {}).get("answer", value)
+        if value and page.query_selector(f"#{field_id}"):
+            page.fill(f"#{field_id}", str(value))
+    if (
+        page.query_selector("#country")
+        and page.get_attribute("#country", "aria-required") == "true"
+    ):
+        _choose_combobox(page, "#country", "United States")
+    missing = []
+    for name, row in planned.items():
+        if name in basics or name in ("resume", "cover_letter"):
+            continue
+        value = row["answer"]
+        if name == "candidate-location" or row.get("type") == "location":
+            if not _choose_combobox(page, "#candidate-location", value):
+                missing.append(row["question"])
+            continue
+        selector = f"#{name}"
+        el = page.query_selector(selector)
+        if el is None:
+            el = page.query_selector(f'[name="{name}"]')
+            selector = f'[name="{name}"]'
+        if el is None:
+            missing.append(row["question"])
+            continue
+        if (el.get_attribute("role") or "") == "combobox":
+            if not _choose_combobox(page, selector, value):
+                missing.append(row["question"])
+        elif el.evaluate("e => e.tagName") == "SELECT":
+            el.select_option(label=str(value))
+        else:
+            el.fill(str(value))
+    # Any required field still empty that the plan did not cover is unknown.
+    empty = page.evaluate("""() => [...document.querySelectorAll('[aria-required="true"], [required]')]
+        .filter(e => e.type !== 'file' && e.type !== 'search' && !e.value)
+        .map(e => (e.id && document.querySelector(`label[for="${e.id}"]`)?.innerText) || e.getAttribute('aria-label') || e.id || 'unlabelled field')""")
+    empty = [str(x).replace("*", "").strip() for x in empty if str(x).strip()]
+    problems = missing + [e for e in empty if e not in missing]
+    if problems:
+        return (
+            "Could not fill required field(s): "
+            + "; ".join(problems[:6])
+            + ". Answer them in the answer bank or on the site, then retry."
+        )
+    return ""
+
+
+def _fill_lever(page, contact: dict) -> str:
+    for selector, value in (
+        ("input[name=name]", contact.get("name", "")),
+        ("input[name=email]", contact.get("email", "")),
+        ("input[name=phone]", contact.get("phone", "")),
+    ):
+        if page.query_selector(selector) and value:
+            page.fill(selector, value)
+    empty = page.evaluate("""() => [...document.querySelectorAll('[required]')]
+        .filter(e => e.type !== 'file' && !e.value).map(e => e.name || e.id || 'unlabelled field')""")
+    if empty:
+        return (
+            "Unknown required question(s): "
+            + "; ".join(str(x) for x in empty[:6])
+            + ". Answer them on the site, then retry."
+        )
+    return ""
 
 
 def _contact_fields(contact: dict) -> dict:

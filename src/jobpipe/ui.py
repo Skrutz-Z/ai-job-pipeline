@@ -290,7 +290,7 @@ const STATUS = {
 };
 const AUTO = {on:["Automation on","on"],off:["Automation off","idle"],paused:["Paused","paused"],running:["Running","running"],blocked:["Blocked","blocked"],stopped:["Emergency stop","stopped"]};
 const ICON_RUN = "M8 5v14l11-7z";
-let S = null, view = "overview", lastSig = "", loading = false, timer = null, openApp = null, theme = "dark";
+let S = null, view = "overview", lastSig = "", loading = false, timer = null, openApp = null, theme = "dark", watchRun = null;
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 function esc(v){ return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
@@ -325,6 +325,15 @@ async function load(force){
     const r = await fetch("/api/state", {headers:{"x-dashboard-token":TOKEN}});
     if(r.status === 403){ $("#view").innerHTML = `<div class="errbox">The dashboard lost its session token. Restart the server and reopen this page.</div>`; return; }
     S = await r.json();
+    if(watchRun !== null && !S.automation.running_pipeline && S.runs[0] && S.runs[0].id > watchRun){
+      const run = S.runs[0], sm = run.summary || {};
+      if(run.status === "ok" || run.status === "partial"){
+        toast(`Run finished: ${sm.discovered||0} found, ${sm.prepared||0} ready to submit, ${sm.exceptions||0} need you, ${sm.unknown_sponsorship||0} unknown sponsorship, ${sm.rejected||0} rejected.${run.error ? " Some boards failed: see Automation." : ""}`, "ok");
+      } else {
+        toast(`Run ${run.status}: ${run.error || "see Automation for details"}`, "bad");
+      }
+      watchRun = null;
+    }
     render();
   } catch(e){
     $("#view").innerHTML = `<div class="errbox"><b>Cannot reach the local server.</b><br>Check that “jobpipe serve” is still running, then reload.</div>`;
@@ -332,7 +341,7 @@ async function load(force){
 }
 function schedule(){
   clearTimeout(timer);
-  const busy = S && (S.automation.state === "running" || S.applications.some(a => a.status === "submitting"));
+  const busy = S && (S.automation.state === "running" || S.automation.running_pipeline || S.automation.filler.status === "installing" || S.applications.some(a => a.status === "submitting"));
   timer = setTimeout(() => load(), busy ? 1500 : 6000);
 }
 function setTheme(t){ theme = t; document.documentElement.dataset.theme = t; try{ localStorage.setItem("jp-theme", t); }catch(e){} }
@@ -363,7 +372,7 @@ function render(){
     <div style="margin-top:6px">${fmt(c.ready)} ready · ${fmt(c.exc)} need attention</div>
     <div>Daily cap ${esc(S.rules.daily_cap)} · min score ${esc(S.rules.min_score)}</div>`;
   const views = {overview:viewOverview, ready:viewReady, exceptions:viewExceptions, jobs:viewJobs, applications:viewApplications, activity:viewActivity, profile:viewProfile, automation:viewAutomation, settings:viewSettings};
-  const sig = view + "|" + JSON.stringify([S.automation.state, S.automation.pending, c, S.digest, S.applications.map(x => [x.id, x.status, x.blocker])]) ;
+  const sig = view + "|" + JSON.stringify([S.automation.state, S.automation.pending, S.automation.running_pipeline, S.automation.filler, S.rules, S.resume, S.has_base_resume, S.profile, S.answer_bank, c, S.digest, S.runs[0] ? [S.runs[0].id, S.runs[0].status] : null, S.applications.map(x => [x.id, x.status, x.blocker, x.test, x.screenshot])]);
   const active = document.activeElement;
   const typing = active && ["INPUT","TEXTAREA","SELECT"].includes(active.tagName) && $("#view").contains(active);
   if(typing && sig.split("|")[0] === lastSig.split("|")[0]) { updateLive(); return; }
@@ -389,7 +398,7 @@ function stepper(app, full){
     if(s===st && !done) cls = failed ? "bad" : "now";
     if(s==="done" && done) cls = "done";
     return `<div class="${cls}" title="${esc(STEP_LABEL[s])}">${esc(full ? STEP_LABEL[s] : STEP_SHORT[s])}</div>`;
-  }).join("") + (app.status==="submitting" ? `<span class="small" style="grid-column:1/-1;color:var(--accent-ink)">${esc(STEP_LABEL[st] || "Working")}…</span>` : "");
+  }).join("") + (app.status==="submitting" ? `<span class="small" style="grid-column:1/-1;color:var(--accent-ink)">${esc(STEP_LABEL[st] || st || "Working")}…</span>` : "");
 }
 
 // ---------- Overview
@@ -398,6 +407,12 @@ function sparkline(vals, color){
   const pts = vals.map((v,i) => [i*step, h - 4 - (v/max)*(h-8)]);
   const d = pts.map((p,i) => (i?"L":"M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${d} L${w} ${h} L0 ${h} Z" fill="${color}" opacity=".12"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2"/></svg>`;
+}
+function runAlert(){
+  const run = S.runs && S.runs[0];
+  if(S.automation.running_pipeline) return `<div class="alert"><div><b>Run in progress</b><span>Reading company boards and each job's application form…</span></div></div>`;
+  if(!run || (run.status !== "blocked" && run.status !== "partial" && run.status !== "stopped")) return "";
+  return `<div class="alert bad"><div><b>Last run ${esc(run.status)} · ${when(run.started)}</b><span>${esc(run.error || "See run history.")}</span></div><button class="btn sm" data-act="go-automation">Fix in Automation</button></div>`;
 }
 function viewOverview(){
   const d = S.digest, a = S.automation, sr = S.series;
@@ -426,6 +441,7 @@ function viewOverview(){
   <div class="page-head"><div><h1>Overview</h1><p>${esc(d.date)} · the pipeline prepares, you approve each submit in this dashboard</p></div><div class="grow"></div>
     <button class="btn" data-act="go-ready">Review ${fmt(d.prepared)} ready</button></div>
   ${hl ? `<div class="grid" style="gap:0">${hl}</div>` : ""}
+  ${runAlert()}
   <div class="card hero"><h2>${a.state==="on"?"Automation is on":a.state==="running"?"Running now":a.state==="paused"?"Automation is paused":a.state==="stopped"?"Emergency stop is on":a.state==="blocked"?"Automation is blocked":"Automation is off"}</h2>
     <p>${a.state==="off"?"Turn it on in Automation. Discovery and preparation then run daily at "+esc(a.run_time)+".":"Daily run at "+esc(a.run_time)+" · last run "+(a.last_run?ago(a.last_run.started):"never")+(S.demo_loaded?" · demo data is loaded":"")}</p>
     <div class="row"><button class="btn primary" data-act="run-now">Run now</button><button class="btn" data-act="go-automation">Automation settings</button>
@@ -480,7 +496,11 @@ function appCard(a, opts){
       ${busy ? `<button class="btn sm" disabled>${queued ? "Queued…" : "Submitting…"}</button>` : ""}
       ${sub ? `<button class="btn sm ghost" data-act="skip" data-id="${esc(a.id)}">Skip</button>` : ""}
       <button class="btn sm ghost" data-act="open-app" data-id="${esc(a.id)}">Details</button>
+      ${a.route==="browser" && sub ? `<button class="btn sm ghost" data-act="test-fill" data-id="${esc(a.id)}" ${S.automation.filler.installed?"":"disabled title='Install the form filler in Automation first'"}>Test fill (no submit)</button>` : ""}
       ${blockedMsg && sub ? `<span class="small" style="color:var(--warn)">${esc(blockedMsg)}</span>` : ""}
+    </div>
+    ${a.test ? `<div class="small mut">Last test fill: ${esc(a.test.replace("|", " — "))}</div>` : ""}
+    <div>
     </div></div>`;
 }
 function viewReady(){
@@ -585,7 +605,7 @@ function viewProfile(){
         <b>Drop your resume here</b><div class="small mut">or click to choose a file</div><input type="file" id="resume-file" accept=".pdf,.docx" hidden></div>
       <div class="small mut" style="margin-top:10px">Current file: <b style="color:var(--text)">${esc(S.resume.name || "none")}</b></div>
       <div class="field" style="margin-top:14px"><label for="base-resume">Base resume text</label><textarea class="input" id="base-resume" style="min-height:230px;font-family:ui-monospace,Menlo,monospace;font-size:12px">${esc(S.base_resume)}</textarea>
-        <span class="hint">Tailoring only reorders what is here. A line starting “Skills:” and lines starting “- ” are reordered for each posting.</span></div>
+        <span class="hint">Optional. Without it, your uploaded file is sent as-is. With it, tailoring only reorders what is here: a line starting “Skills:” and lines starting “- ”.</span></div>
       <div class="toolbar" style="margin-top:10px"><button class="btn primary" data-act="save-resume-text">Save resume text</button></div></div>
     <div class="card"><h3>Profile</h3><div class="sub">Used for form fields and the cover note</div>
       <div class="form">
@@ -618,15 +638,21 @@ function viewAutomation(){
         ${emerg ? `<button class="btn" data-act="emergency-clear">Clear emergency stop</button>` : `<button class="btn danger" data-act="emergency-on">Emergency stop</button>`}
       </div>
       <div class="small mut" style="margin-top:10px">Emergency stop halts discovery and every queued submission. Pause holds new work and keeps prepared applications in place.</div>
+      ${runAlert()}
+      <div class="rowline"><div><b>Form filler</b><div class="small mut">${a.filler.installed ? "Installed. Applications on Greenhouse and Lever can be submitted from this dashboard." : a.filler.status==="installing" ? "Installing… this takes a few minutes." : "Not installed. Without it, real applications land in Exceptions instead of being submitted."}</div>
+        ${a.filler.status==="error" ? `<pre class="diff" style="max-height:120px;white-space:pre-wrap">${esc(a.filler.log)}</pre>` : ""}</div>
+        ${a.filler.installed ? '<span class="badge ok">Ready</span>' : `<button class="btn primary sm" data-act="install-filler" ${a.filler.status==="installing"?"disabled":""}>${a.filler.status==="installing"?"Installing…":"Install form filler"}</button>`}</div>
       ${sw("browser-toggle", a.browser_route, "Browser route for Greenhouse and Lever", false)}
       <div class="small mut" style="margin-top:6px">Off: every real posting is prepared as an exception with its packet. On: the backend fills and submits Greenhouse and Lever forms after your click. LinkedIn, Indeed and other sites are never automated.</div>
     </div>
     <div class="card"><h3>Guardrails</h3><div class="sub">These are settings you can change at any time</div>
       <div class="form">
         <div class="field"><label for="r-min">Minimum match score (0–100)</label><input class="input" id="r-min" type="number" min="0" max="100" value="${esc(r.min_score)}"></div>
-        <div class="field"><label for="r-cap">Daily cap (1–25)</label><input class="input" id="r-cap" type="number" min="1" max="25" value="${esc(r.daily_cap)}"></div>
+        <div class="field"><label for="r-cap">Daily cap (1–200)</label><input class="input" id="r-cap" type="number" min="1" max="200" value="${esc(r.daily_cap)}"></div>
         <div class="field"><label for="r-time">Daily run time</label><input class="input" id="r-time" type="time" value="${esc(r.run_time)}"></div>
-        <div class="field"><span class="small mut">Sponsorship allowed</span><div class="chips"><label class="chip on"><input type="checkbox" data-spon="Confirmed" checked style="margin-right:6px">Confirmed</label><label class="chip ${r.sponsorship_allowed.includes("Likely")?"on":""}"><input type="checkbox" data-spon="Likely" ${r.sponsorship_allowed.includes("Likely")?"checked":""} style="margin-right:6px">Likely</label><span class="chip" style="opacity:.6">Unknown: never prepared</span></div></div>
+        <div class="field"><span class="small mut">Sponsorship allowed</span><div class="chips"><label class="chip on"><input type="checkbox" data-spon="Confirmed" checked style="margin-right:6px">Confirmed</label><label class="chip ${r.sponsorship_allowed.includes("Likely")?"on":""}"><input type="checkbox" data-spon="Likely" ${r.sponsorship_allowed.includes("Likely")?"checked":""} style="margin-right:6px">Likely</label><label class="chip ${r.include_unknown_sponsorship?"on":""}"><input type="checkbox" id="r-unknown" ${r.include_unknown_sponsorship?"checked":""} style="margin-right:6px">Also prepare Unknown</label></div>
+          <span class="hint">Most postings never mention sponsorship. Unknown ones are prepared only if you tick this.</span></div>
+        <div class="field"><label for="r-spons">Employers with past H-1B filings (one per line)</label><textarea class="input" id="r-spons">${esc((r.known_sponsors||[]).join("\n"))}</textarea><span class="hint">A posting from these employers that says nothing about sponsorship counts as Likely, with that evidence shown.</span></div>
         <div class="field"><label for="r-roles">Target roles (one per line)</label><textarea class="input" id="r-roles">${esc((r.target_roles||[]).join("\n"))}</textarea></div>
         <div class="field"><label for="r-locs">Locations (one per line)</label><textarea class="input" id="r-locs">${esc((r.locations||[]).join("\n"))}</textarea></div>
         <div class="field"><label for="r-xco">Excluded companies (one per line)</label><textarea class="input" id="r-xco">${esc((r.excluded_companies||[]).join("\n"))}</textarea></div>
@@ -729,7 +755,14 @@ async function submitIds(ids, label){
   load(true);
 }
 const ACT = {
-  "run-now": async () => { const r = await api("run_now"); toast(r.data.error || "Run started. Preparing applications…", r.data.error ? "bad" : "info"); load(true); },
+  "run-now": async () => {
+    const before = S.runs[0] ? S.runs[0].id : 0;
+    const r = await api("run_now");
+    if(r.data.error){ toast(r.data.error, "bad"); if(/boards/.test(r.data.error)) go("automation"); return; }
+    watchRun = before; toast("Run started: reading the company boards and each job's form. This can take a few minutes.", "info"); load(true);
+  },
+  "install-filler": async () => { const r = await api("install_filler"); toast(r.data.error || "Installing the form filler. This takes a few minutes.", r.data.error ? "bad" : "info"); load(true); },
+  "test-fill": async el => { const r = await api("test_fill", {job_id: el.dataset.id}); toast(r.data.error || "Test fill started in a browser window. Nothing will be submitted.", r.data.error ? "bad" : "info"); load(true); },
   "toggle-theme": () => setTheme(theme === "dark" ? "light" : "dark"),
   "theme": el => setTheme(el.dataset.v),
   "go-ready": () => go("ready"),
@@ -776,7 +809,7 @@ const ACT = {
     const sponsorship = $$("[data-spon]:checked").map(x => x.dataset.spon);
     const rules = {min_score:Number($("#r-min").value), daily_cap:Number($("#r-cap").value), run_time:$("#r-time").value,
       sponsorship_allowed: sponsorship.length ? sponsorship : ["Confirmed"], target_roles:lines("r-roles"), locations:lines("r-locs"),
-      excluded_companies:lines("r-xco"), excluded_keywords:lines("r-xkw"),
+      excluded_companies:lines("r-xco"), excluded_keywords:lines("r-xkw"), known_sponsors:lines("r-spons"), include_unknown_sponsorship: $("#r-unknown").checked,
       boards:{greenhouse:lines("b-greenhouse"), lever:lines("b-lever"), ashby:lines("b-ashby"), workable:lines("b-workable"), smartrecruiters:lines("b-smartrecruiters")}};
     const r = await api("rules", {rules}); toast(r.data.error || "Guardrails saved.", r.data.error?"bad":"ok"); load(true);
   },

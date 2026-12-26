@@ -30,6 +30,7 @@ ANSWER_QUESTIONS = [
     ("linkedin_url", "LinkedIn profile URL", ""),
     ("github_url", "GitHub profile URL", ""),
     ("relocation", "Are you willing to relocate?", ""),
+    ("how_heard", "How did you hear about this job?", ""),
 ]
 ANSWER_KEYS = {key for key, _, _ in ANSWER_QUESTIONS}
 

@@ -69,14 +69,16 @@ def _job_id(source: str, company: str, native_id) -> str:
     return f"{source}:{company}:{native_id}"
 
 
-def parse_greenhouse(payload: dict, company: str) -> list[Job]:
+def parse_greenhouse(payload: dict, company: str, display_name: str = "") -> list[Job]:
+    # The Greenhouse-hosted page is used even when a company links its own careers site,
+    # because that is the form the browser route knows how to fill.
     return [
         Job(
             id=_job_id("greenhouse", company, item.get("id")),
-            company=company,
+            company=display_name or company,
             title=str(item.get("title", "")).strip(),
             location=str((item.get("location") or {}).get("name", "")).strip(),
-            url=str(item.get("absolute_url", "")),
+            url=f"https://job-boards.greenhouse.io/{company}/jobs/{item.get('id')}",
             description=strip_html(item.get("content", "")),
             source="greenhouse",
             posted=_iso_date(item.get("first_published") or item.get("updated_at")),
@@ -211,6 +213,15 @@ def fetch_boards(boards: dict[str, list[str]]) -> tuple[list[Job], list[str]]:
         for slug in slugs:
             try:
                 payload = _get_json(BOARD_URLS[platform].format(slug=slug))
+                if platform == "greenhouse":
+                    try:
+                        name = _get_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}").get(
+                            "name", ""
+                        )
+                    except (urllib.error.URLError, ValueError, OSError):
+                        name = ""
+                    jobs += parse_greenhouse(payload, slug, name)
+                    continue
                 jobs += PARSERS[platform](payload, slug)
             except (urllib.error.URLError, ValueError, OSError) as exc:
                 errors.append(f"{platform}/{slug}: {exc}")

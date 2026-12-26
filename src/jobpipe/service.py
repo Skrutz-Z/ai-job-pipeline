@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .demo import seed_demo
+from .formfill import fetch_greenhouse_questions
 from .pipeline import run_pipeline
 from .profile import Profile
 from .sources import fetch_boards
@@ -49,7 +50,9 @@ class Automation:
         headless: bool = True,
         sleep: Callable[[float], None] = time.sleep,
         start_threads: bool = True,
+        question_fetcher=fetch_greenhouse_questions,
     ) -> None:
+        self.question_fetcher = question_fetcher
         self.store = store
         self.fetch = fetch
         self.resume_dir = Path(resume_dir)
@@ -127,6 +130,11 @@ class Automation:
                 return {"ok": False, "error": "A run is already in progress."}
             if self.emergency:
                 return {"ok": False, "error": "Emergency stop is on. Clear it in Automation first."}
+            if not any(self.store.rules()["boards"].values()):
+                return {
+                    "ok": False,
+                    "error": "No company boards yet. Add them in Automation > Company boards, then Run now.",
+                }
             self._running_pipeline = True
         threading.Thread(target=self._run_thread, args=(trigger,), daemon=True).start()
         return {"ok": True, "started": True}
@@ -171,12 +179,109 @@ class Automation:
                 browser_route=browser_route,
                 errors=errors,
                 run_id=run_id,
+                question_fetcher=self._unlocked_fetch if browser_route else None,
+                has_resume_file=bool(self._resume_path()) and Path(self._resume_path()).is_file(),
             )
             status = "blocked" if (errors and not jobs) else ("partial" if errors else "ok")
             self.store.finish_run(run_id, status, report.to_dict(), "; ".join(errors)[:600])
             self.store.log_event(
                 None, "run-finished", f"{trigger} run: {status}", actor="automation"
             )
+
+    def _unlocked_fetch(self, slug: str, job_id: str) -> list[dict]:
+        """Read one job's form without holding the lock, so the dashboard stays responsive."""
+        self.lock.release()
+        try:
+            return self.question_fetcher(slug, job_id)
+        finally:
+            self.lock.acquire()
+
+    # form filler --------------------------------------------------------------------------
+
+    @staticmethod
+    def filler_installed() -> bool:
+        import importlib.util
+
+        return importlib.util.find_spec("playwright") is not None
+
+    def install_form_filler(self) -> dict:
+        with self.lock:
+            if self.store.get_setting("filler_status") == "installing":
+                return {"ok": False, "error": "The install is already running."}
+            self.store.set_setting("filler_status", "installing")
+            self.store.set_setting("filler_log", "")
+        threading.Thread(target=self._install_thread, daemon=True).start()
+        return {"ok": True}
+
+    def _install_thread(self) -> None:
+        import subprocess
+        import sys
+
+        steps = [
+            [sys.executable, "-m", "pip", "install", "--upgrade", "playwright"],
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+        ]
+        log = []
+        status = "ok"
+        for cmd in steps:
+            try:
+                done = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+                log.append((done.stdout or "")[-1500:] + (done.stderr or "")[-1500:])
+                if done.returncode != 0:
+                    status = "error"
+                    break
+            except Exception as exc:  # noqa: BLE001
+                log.append(str(exc))
+                status = "error"
+                break
+        with self.lock:
+            self.store.set_setting("filler_status", status)
+            self.store.set_setting("filler_log", "\n".join(log)[-3000:])
+            self.store.log_event(None, "form-filler", f"install {status}", actor="automation")
+
+    def test_fill(self, job_id: str) -> dict:
+        """Fill one real form in a browser window and stop before Submit. Nothing is sent."""
+        with self.lock:
+            row = self.store.get_application(job_id)
+            if row is None:
+                return {"ok": False, "error": "Unknown application."}
+            if row["route"] != "browser":
+                return {
+                    "ok": False,
+                    "error": "Test fill needs the browser route (Greenhouse or Lever).",
+                }
+            contact = self._contact()
+            packet = self._packet(row, contact)
+            self.store.log_event(
+                job_id, "test-fill-started", "filling the form without submitting", actor="you"
+            )
+        threading.Thread(
+            target=self._test_thread, args=(dict(row), packet, contact), daemon=True
+        ).start()
+        return {"ok": True}
+
+    def _test_thread(self, row: dict, packet: dict, contact: dict) -> None:
+        runner = BrowserRunner(self.screenshots, headless=self.headless)
+        try:
+            result = runner.run(
+                {"id": row["id"], "url": row["url"]},
+                packet,
+                contact,
+                lambda s: None,
+                lambda: False,
+                resume_path=self._resume_path(),
+                dry_run=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result = RunResult(FAILED, f"Browser error: {exc}"[:300])
+        with self.lock:
+            detail = result.reason or result.confirmation or result.state
+            self.store.log_event(
+                row["id"], "test-fill", f"{result.state}: {detail}", actor="automation"
+            )
+            if result.screenshot:
+                self.store.update_application(row["id"], screenshot=result.screenshot)
+            self.store.set_setting(f"test:{row['id']}", f"{result.state}|{detail}")
 
     def demo_run(self) -> dict:
         with self.lock:
