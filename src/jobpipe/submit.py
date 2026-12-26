@@ -370,10 +370,14 @@ def _captcha_challenge_visible(page) -> bool:
     return False
 
 
+def _norm_text(text: str) -> str:
+    return " ".join("".join(ch if ch.isalnum() else " " for ch in str(text).lower()).split())
+
+
 def _choose_combobox(page, selector: str, value: str) -> bool:
-    """Open a searchable dropdown by clicking its visible control, type the answer, and click the
-    matching option in that dropdown's own list (found through aria-controls). Never presses
-    Enter, which could submit the form."""
+    """Open a dropdown by clicking its visible control and click the option whose text matches.
+    Options come from that dropdown's own list (aria-controls). Typing is only a fallback to
+    narrow long lists. Never presses Enter, which could submit the form."""
     box = page.locator(selector).first
     if box.count() == 0:
         return False
@@ -381,23 +385,35 @@ def _choose_combobox(page, selector: str, value: str) -> bool:
     target_el = control if control.count() else box
     target_el.scroll_into_view_if_needed(timeout=5000)
     target_el.click(timeout=5000)
-    page.wait_for_timeout(300)
-    page.keyboard.type(str(value), delay=25)
+    page.wait_for_timeout(400)
+
+    def pick() -> bool:
+        list_id = box.get_attribute("aria-controls")
+        if not list_id:
+            return False
+        options = page.locator(f'[id="{list_id}"] [role="option"]')
+        texts = [_norm_text(t) for t in options.all_inner_texts()]
+        want = _norm_text(value)
+        for i, text in enumerate(texts):
+            if text == want:
+                options.nth(i).click(timeout=5000)
+                return True
+        for i, text in enumerate(texts):
+            if text.startswith(want) or want.startswith(text) and text:
+                options.nth(i).click(timeout=5000)
+                return True
+        return False
+
+    if pick():
+        page.wait_for_timeout(300)
+        return True
+    page.keyboard.type(str(value).split(",")[0][:20], delay=25)
     page.wait_for_timeout(600)
-    list_id = box.get_attribute("aria-controls")
-    if not list_id:
-        page.keyboard.press("Escape")
-        return False
-    options = page.locator(f'[id="{list_id}"] [role="option"]')
-    if options.count() == 0:
-        page.keyboard.press("Escape")
-        return False
-    wanted = re.compile(r"^\s*" + re.escape(str(value)) + r"\s*$", re.I)
-    exact = options.filter(has_text=wanted)
-    pick = exact.first if exact.count() else options.first
-    pick.click(timeout=5000)
-    page.wait_for_timeout(300)
-    return True
+    if pick():
+        page.wait_for_timeout(300)
+        return True
+    page.keyboard.press("Escape")
+    return False
 
 
 def _type_text(page, selector: str, value: str) -> bool:
