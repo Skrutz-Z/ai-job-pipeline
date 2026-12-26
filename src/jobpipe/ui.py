@@ -323,7 +323,13 @@ async function load(force){
   if(loading && !force) return; loading = true;
   try{
     const r = await fetch("/api/state", {headers:{"x-dashboard-token":TOKEN}});
-    if(r.status === 403){ $("#view").innerHTML = `<div class="errbox">The dashboard lost its session token. Restart the server and reopen this page.</div>`; return; }
+    if(r.status === 403){
+      // The server was restarted and issued a new session token: reload this same tab once.
+      let tried = false; try{ tried = sessionStorage.getItem("jp-reloaded") === "1"; sessionStorage.setItem("jp-reloaded", "1"); }catch(e){}
+      if(!tried){ location.reload(); return; }
+      $("#view").innerHTML = `<div class="errbox">The dashboard could not reconnect. Start JobPipe with start-live.bat, then reload this tab.</div>`; return;
+    }
+    try{ sessionStorage.removeItem("jp-reloaded"); }catch(e){}
     S = await r.json();
     if(watchRun !== null && !S.automation.running_pipeline && S.runs[0] && S.runs[0].id > watchRun){
       const run = S.runs[0], sm = run.summary || {};

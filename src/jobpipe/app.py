@@ -600,7 +600,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._allowed_host():
             self._json(403, {"error": "forbidden host"})
             return
-        if self.path in ("/", "/index.html"):
+        if self.path.split("?")[0] in ("/", "/index.html"):
             page = PAGE.replace("__TOKEN__", json.dumps(self.server.token))  # type: ignore[attr-defined]
             self._send(200, "text/html; charset=utf-8", page.encode("utf-8"))
             return
