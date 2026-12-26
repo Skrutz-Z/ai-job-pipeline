@@ -219,6 +219,12 @@ class Store:
             ),
         )
 
+    def forget_job(self, job_id: str) -> None:
+        """Remove a posting that has no application, so it can be assessed again."""
+        self.conn.execute(
+            "DELETE FROM jobs WHERE id=? AND id NOT IN (SELECT job_id FROM applications)", (job_id,)
+        )
+
     def list_jobs(self, bucket: str | None = None) -> list[sqlite3.Row]:
         sql = JOB_SELECT
         params: tuple = ()

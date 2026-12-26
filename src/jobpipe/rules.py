@@ -20,7 +20,8 @@ HARD_REJECTS = [
     ("internship", r"\binterns?\b|\binternship\b|\bco-?op\b"),
     (
         "contract role",
-        r"\bcontract(or)?s?\b(?! (?:to|for) (?:hire|conversion))|\bc2c\b|\b1099\b|corp[- ]to[- ]corp",
+        r"\b(c2c|1099|corp[- ]to[- ]corp)\b|\bcontract (position|role|basis|engagement|assignment)\b|"
+        r"\b(is|be) an? (\d+[- ]month )?contract\b|\bw-?2 contract\b",
     ),
     ("part-time", r"\bpart[- ]time\b"),
     (
@@ -39,7 +40,10 @@ HARD_REJECTS = [
         r"[^.]{0,20}\bsponsor(ship)?\b|\bwithout (visa )?sponsorship\b|"
         r"not eligible for (visa |h-?1b )?sponsorship",
     ),
-    ("leadership role", r"\b(director|vice president|vp of|head of|chief|cto|cio)\b"),
+    (
+        "leadership role",
+        r"\b(director|vice president|vp of|head of|chief|cto|cio|manager|management)\b",
+    ),
     ("outside target role", r"\b(sales|recruiter|marketing|account executive|designer)\b"),
 ]
 _HARD = [(label, re.compile(pattern, re.I)) for label, pattern in HARD_REJECTS]
@@ -101,6 +105,7 @@ def _snippet(text: str, match: re.Match) -> str:
     return " ".join(text[start:end].split())
 
 
+CONTRACT_TITLE = re.compile(r"\b(contract|contractor|temporary|temp)\b(?![- ]to[- ]hire)", re.I)
 # Which hard-reject labels are checked against the title only, and which against the full text.
 TITLE_ONLY = {"internship", "leadership role", "outside target role"}
 
@@ -110,7 +115,7 @@ def hard_rejects(title: str, description: str, location: str) -> list[str]:
     blob = f"{title}\n{description}"
     for label, pattern in _HARD:
         target = title if label in TITLE_ONLY else blob
-        if pattern.search(target):
+        if pattern.search(target) or (label == "contract role" and CONTRACT_TITLE.search(title)):
             reasons.append(label)
     loc_check = location_fit(location, description)
     if loc_check.fit == "reject":

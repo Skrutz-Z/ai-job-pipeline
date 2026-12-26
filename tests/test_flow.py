@@ -123,7 +123,9 @@ def test_pipeline_buckets_dedupe_and_cap(services):
     assert len(report.prepared) == 2 and report.held_by_cap == 1
     assert report.rejected == 1 and report.unknown_sponsorship == 1
     again = run_pipeline(store, SKILLS, jobs, rules=rules)
-    assert again.already_seen == len(jobs) - 1 or again.already_seen == len(jobs)
+    # Jobs with an application are skipped; the rest are re-checked under the current rules.
+    assert again.already_seen == 2
+    assert again.prepared == [] and len(store.applications()) == 2
 
 
 def test_unknown_sponsorship_never_prepared(services):

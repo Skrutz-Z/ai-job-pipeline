@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -397,6 +398,15 @@ class Controller:
         if action == "run_now":
             result = a.run_now("manual")
             return (200 if result["ok"] else 409), result
+        if action == "shutdown":
+            server = getattr(self, "server", None)
+            if server is None:
+                return 409, {"error": "Shutdown is not available here."}
+            threading.Timer(0.5, server.shutdown).start()
+            return 200, {
+                "ok": True,
+                "message": "Server stopping. Start it again with start-live.bat.",
+            }
         if action == "install_filler":
             result = a.install_form_filler()
             return (200 if result["ok"] else 409), result
@@ -636,5 +646,6 @@ def make_app_server(
         raise ValueError("the dashboard only binds to localhost")
     server = ThreadingHTTPServer((host, port), _Handler)
     server.controller = controller  # type: ignore[attr-defined]
+    controller.server = server  # type: ignore[attr-defined]
     server.token = secrets.token_urlsafe(24)  # type: ignore[attr-defined]
     return server

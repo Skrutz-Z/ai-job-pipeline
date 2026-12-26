@@ -94,8 +94,11 @@ def run_pipeline(
 
     for job in jobs:
         if store.job_exists(job.id):
-            report.already_seen += 1
-            continue
+            if store.get_application(job.id) is not None:
+                report.already_seen += 1
+                continue
+            # Never applied to: assess it again, so changed rules apply on the next run.
+            store.forget_job(job.id)
         key = dedupe_key(job.company, job.title, job.location)
         original = store.find_duplicate(key)
         if original:
