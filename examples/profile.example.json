@@ -1,0 +1,12 @@
+{
+  "_note": "Replace every value with your own facts. Drafts use only what is written here.",
+  "name": "Your Name",
+  "headline": "an AI engineer who builds retrieval-augmented and agentic LLM systems",
+  "skills": ["python", "pytorch", "langchain", "rag", "vector database", "fastapi", "docker", "aws", "evaluation", "agents"],
+  "locations": ["remote", "new york"],
+  "projects": [
+    {"name": "Retrieval evaluation bench", "summary": "measured retrieval quality with recall and MRR across chunking strategies", "url": "https://github.com/you/rag-eval-bench", "tags": ["rag", "retrieval", "evaluation", "embeddings"]},
+    {"name": "Agentic intent router", "summary": "routed free-text requests to tools with confidence thresholds and approvals", "url": "https://github.com/you/agentic-intent-router", "tags": ["agents", "agentic", "llm", "prompt"]},
+    {"name": "Text-to-SQL guard", "summary": "validated model-generated SQL before running it on a read-only database", "url": "https://github.com/you/text-to-sql-guard", "tags": ["sql", "llm", "langchain"]}
+  ]
+}
