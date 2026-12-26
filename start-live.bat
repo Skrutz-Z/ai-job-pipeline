@@ -12,5 +12,5 @@ if not defined PY (
 )
 echo Starting JobPipe with your real data. Leave this window open; close it to stop.
 start "" cmd /c "timeout /t 3 >nul & start http://127.0.0.1:8767/"
-%PY% -m jobpipe --db jobpipe.db serve --port 8767 --visible-browser
+%PY% -m jobpipe --db jobpipe-live.db serve --port 8767 --visible-browser
 pause
