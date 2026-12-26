@@ -5,7 +5,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
 
 from .app import Controller, make_app_server
 from .demo import seed_demo
@@ -35,6 +40,42 @@ def build(
     return store, automation, Controller(store, automation, resume_dir=resume_dir)
 
 
+def _port_open(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def stop_previous(token_file: Path, port: int, wait_s: float = 15.0) -> bool:
+    """Ask a JobPipe server already running on this port to stop, using the token it wrote.
+    Only a server that this machine started can be stopped this way. Returns True if one stopped."""
+    if not _port_open(port):
+        return False
+    try:
+        token = token_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if token:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/shutdown",
+            data=b"{}",
+            method="POST",
+            headers={"x-dashboard-token": token, "content-type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5).read()
+        except (urllib.error.URLError, OSError):
+            pass
+    deadline = time.time() + wait_s
+    while time.time() < deadline and _port_open(port):
+        time.sleep(0.5)
+    if _port_open(port):
+        raise SystemExit(
+            f"Port {port} is in use by another program. Stop it, then start JobPipe again."
+        )
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="jobpipe", description=__doc__)
     parser.add_argument(
@@ -58,12 +99,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
+        token_file = Path(args.db).with_suffix(".token")
+        stop_previous(token_file, args.port)
         store, automation, controller = build(
             args.db, headless=not args.visible_browser, demo_delay=args.demo_delay
         )
         if args.demo:
             automation.demo_run()
         server = make_app_server(controller, port=args.port)
+        token_file.write_text(server.token, encoding="utf-8")
         url = f"http://127.0.0.1:{args.port}/"
         print(f"JobPipe dashboard: {url}", flush=True)
         print("Worker and scheduler are running in this process. Ctrl+C to stop.", flush=True)
@@ -74,6 +118,11 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             server.server_close()
             store.close()
+            try:
+                if token_file.read_text(encoding="utf-8") == server.token:
+                    token_file.write_text("", encoding="utf-8")
+            except OSError:
+                pass
         return 0
     if args.cmd == "run":
         store, automation, _ = build(args.db, start_threads=False)

@@ -15,3 +15,5 @@ resumes/
 /screenshots/
 serve.log
 serve.pid
+jobpipe-live.token
+*.token
