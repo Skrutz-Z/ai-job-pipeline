@@ -28,6 +28,9 @@ class Profile:
     skills: list[str]
     projects: list[Project]
     locations: list[str]
+    contact: dict = field(
+        default_factory=dict
+    )  # email, phone, resume_path, used only for form fills
 
     @classmethod
     def load(cls, path: str | Path) -> Profile:
@@ -38,6 +41,7 @@ class Profile:
             skills=[s.lower() for s in data.get("skills", [])],
             projects=[Project(**p) for p in data.get("projects", [])],
             locations=data.get("locations", []),
+            contact=data.get("contact", {}),
         )
 
     def skill_set(self) -> set[str]:

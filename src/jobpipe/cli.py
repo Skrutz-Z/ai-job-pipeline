@@ -48,6 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     report.add_argument("--out", default="dashboard.html")
     why = sub.add_parser("why", help="rejection notes and skill gaps")
     why.add_argument("job_id")
+    serve = sub.add_parser("serve", help="open the review-and-submit dashboard on localhost")
+    serve.add_argument("--config", default="config.json")
+    serve.add_argument("--port", type=int, default=8766)
+    serve.add_argument("--submitter", choices=["manual", "playwright"], default="manual")
 
     args = parser.parse_args(argv)
     store = Store(args.db)
@@ -92,6 +96,32 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "report":
             Path(args.out).write_text(build_dashboard(store), encoding="utf-8")
             print(f"wrote {args.out}")
+        elif args.command == "serve":
+            from .app import Controller, make_app_server
+            from .submit import ManualSubmitter, PlaywrightSubmitter
+
+            config = _load_config(args.config) if Path(args.config).exists() else {}
+            contact = (
+                Profile.load(config["profile"]).contact
+                if config.get("profile") and Path(config["profile"]).exists()
+                else {}
+            )
+            submitter = (
+                PlaywrightSubmitter() if args.submitter == "playwright" else ManualSubmitter()
+            )
+            controller = Controller(
+                store, submitter, contact, config.get("max_auto_submit_per_day", 5)
+            )
+            server = make_app_server(controller, port=args.port)
+            print(
+                f"Review dashboard: http://127.0.0.1:{args.port}/  (submitter: {submitter.name}, Ctrl+C to stop)"
+            )
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
         elif args.command == "why":
             job = store.get_job(args.job_id)
             if job is None:

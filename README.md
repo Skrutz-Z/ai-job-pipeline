@@ -10,6 +10,40 @@ shows where each application stands on a dashboard.
 > wrong is hard to take back. Many job sites also prohibit automated submission. This tool
 > does the repetitive work and leaves the final click to you.
 
+## Review and submit from the dashboard
+
+Start the dashboard and keep it open:
+
+```bash
+jobpipe --db demo.db serve --port 8766          # manual submit mode (default)
+# open http://127.0.0.1:8766/
+```
+
+Every application moves through the same human steps, all done in the dashboard:
+
+1. **Review.** Each queued draft is shown with the posting link, skill gaps and history. Edit the
+   draft if you like. Any edit sends it back for approval.
+2. **Approve.** Nothing can be submitted before you approve the exact draft.
+3. **Submit.** Choose one of two routes, one application at a time:
+   - **I submitted it myself:** you submit on the company site, then click this to record it.
+   - **Submit application (automated):** only in `--submitter playwright` mode. You see the
+     draft and a confirmation prompt, then a browser fills the Greenhouse or Lever form from
+     `contact` in `profile.json` and submits it. If any required field is empty or unknown, it
+     stops and saves a screenshot. Nothing is submitted in that case.
+
+The server enforces these rules whatever the page does:
+
+- Only requests from `127.0.0.1` or `localhost`, with a per-run token, are accepted.
+- An automated submit needs the SHA-256 of the exact draft you reviewed. A changed draft is refused.
+- There is no "submit all". Automated submits are capped per day (`max_auto_submit_per_day`,
+  default 5).
+- A failed automated submit is marked `submit_failed` and is never retried automatically.
+
+The Playwright mode is untested against live sites. The field selectors in `submit.py` (`FIELD_MAP`)
+are my best reading of the standard Greenhouse and Lever forms, and they need checking on the first
+real application. Install it with `pip install playwright && playwright install chromium`.
+Many job sites ban automated submission, so use the manual route for those.
+
 ## High-level architecture
 
 ```
@@ -22,9 +56,9 @@ shows where each application stands on a dashboard.
                                        └────────────┬─────────────┘
                                                     ▼
                                        ┌──────────────────────────┐
-                                       │ 3. Approval queue       │  you run `jobpipe approve`
+                                       │ 3. Dashboard (localhost) │  you approve, edit and submit
                                        └────────────┬─────────────┘
-                                                    ▼  you submit on the company site
+                                                    ▼  manual, or one click with the browser
                                        ┌──────────────────────────┐
   mailbox export (mbox) ─────────────▶ │ 4. Inbox classifier      │  replies, interviews, rejections
                                        └────────────┬─────────────┘  + the sentence that matched
@@ -70,6 +104,7 @@ cp examples/profile.example.json profile.json        # edit with your real facts
 cp examples/config.example.json config.json          # add the board slugs you care about
 
 jobpipe run --config config.json                     # daily: fetch, score, queue drafts
+jobpipe serve                                        # review, approve and submit in the browser
 jobpipe queue                                        # review today's drafts
 jobpipe approve <job-id>                             # approve the ones you like
 # ...submit on the company site, then:

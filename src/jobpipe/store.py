@@ -12,6 +12,7 @@ STATUSES = (
     "queued",
     "approved",
     "applied",
+    "submit_failed",
     "acknowledged",
     "replied",
     "interview",
@@ -25,6 +26,7 @@ RANK = {
     "queued": 0,
     "approved": 1,
     "applied": 2,
+    "submit_failed": 1,
     "acknowledged": 3,
     "replied": 4,
     "interview": 5,
@@ -57,7 +59,7 @@ def _today() -> str:
 
 class Store:
     def __init__(self, path: str | Path) -> None:
-        self.conn = sqlite3.connect(str(path))
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
 
@@ -160,3 +162,20 @@ class Store:
             "WHERE j.id=?",
             (job_id,),
         ).fetchone()
+
+    def update_draft(self, job_id: str, draft: str) -> None:
+        """Save an edited draft. Editing an approved draft sends it back to the queue for review."""
+        self.conn.execute(
+            "UPDATE applications SET draft=?, status='queued', updated=? WHERE job_id=?",
+            (draft, _today(), job_id),
+        )
+        self.log_event(job_id, "draft-edited", "draft changed; needs approval again")
+        self.conn.commit()
+
+    def count_auto_today(self) -> int:
+        today = date.today().isoformat()
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM events WHERE kind='auto-submitted' AND occurred LIKE ?",
+            (f"{today}%",),
+        ).fetchone()
+        return int(row["n"])
