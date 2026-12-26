@@ -1,7 +1,0 @@
-{
-  "profile": "examples/profile.example.json",
-  "greenhouse": ["REPLACE-with-board-slug"],
-  "lever": ["REPLACE-with-board-slug"],
-  "min_score": 10,
-  "max_queue_per_day": 10
-}

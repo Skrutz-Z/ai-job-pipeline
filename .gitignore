@@ -12,3 +12,6 @@ config.json
 dashboard.html
 .env
 resumes/
+/screenshots/
+serve.log
+serve.pid

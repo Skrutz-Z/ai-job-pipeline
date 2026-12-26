@@ -1,155 +1,59 @@
-# jobpipe: a daily AI job search pipeline
+# ai-job-pipeline (JobPipe)
 
-`jobpipe` finds AI engineering, ML and agentic-AI postings every day, scores them against your
-profile, drafts a cover note from your real projects, and waits for your approval. You submit
-approved applications yourself. After that, it reads replies from an exported mailbox and
-shows where each application stands on a dashboard.
+A local command center that finds AI and LLM engineering roles every day, filters and scores them against rules you set once, prepares truthful application packets, and submits them from the dashboard when you click **Submit**. One blocked application never stops the others.
 
-> **Why it does not submit applications by itself.** Applications go out under your name.
-> Forms ask about work authorization, salary and experience, and an automated answer that is
-> wrong is hard to take back. Many job sites also prohibit automated submission. This tool
-> does the repetitive work and leaves the final click to you.
-
-## Review and submit from the dashboard
-
-Start the dashboard and keep it open:
-
-```bash
-jobpipe --db demo.db serve --port 8766          # manual submit mode (default)
-# open http://127.0.0.1:8766/
-```
-
-Every application moves through the same human steps, all done in the dashboard:
-
-1. **Review.** Each queued draft is shown with the posting link, skill gaps and history. Edit the
-   draft if you like. Any edit sends it back for approval.
-2. **Approve.** Nothing can be submitted before you approve the exact draft.
-3. **Submit.** Choose one of two routes, one application at a time:
-   - **I submitted it myself:** you submit on the company site, then click this to record it.
-   - **Submit application (automated):** only in `--submitter playwright` mode. You see the
-     draft and a confirmation prompt, then a browser fills the Greenhouse or Lever form from
-     `contact` in `profile.json` and submits it. If any required field is empty or unknown, it
-     stops and saves a screenshot. Nothing is submitted in that case.
-
-The server enforces these rules whatever the page does:
-
-- Only requests from `127.0.0.1` or `localhost`, with a per-run token, are accepted.
-- An automated submit needs the SHA-256 of the exact draft you reviewed. A changed draft is refused.
-- There is no "submit all". Automated submits are capped per day (`max_auto_submit_per_day`,
-  default 5).
-- A failed automated submit is marked `submit_failed` and is never retried automatically.
-
-The Playwright mode is untested against live sites. The field selectors in `submit.py` (`FIELD_MAP`)
-are my best reading of the standard Greenhouse and Lever forms, and they need checking on the first
-real application. Install it with `pip install playwright && playwright install chromium`.
-Many job sites ban automated submission, so use the manual route for those.
-
-## High-level architecture
-
-```
-  job boards (Greenhouse, Lever)          profile.json (your real projects and skills)
-          │                                          │
-          ▼                                          ▼
-  ┌──────────────┐   score, exclude,   ┌──────────────────────────┐
-  │ 1. Fetch     │ ──────────────────▶ │ 2. Score and queue       │
-  └──────────────┘   de-duplicate      │   draft note from facts  │
-                                       └────────────┬─────────────┘
-                                                    ▼
-                                       ┌──────────────────────────┐
-                                       │ 3. Dashboard (localhost) │  you approve, edit and submit
-                                       └────────────┬─────────────┘
-                                                    ▼  manual, or one click with the browser
-                                       ┌──────────────────────────┐
-  mailbox export (mbox) ─────────────▶ │ 4. Inbox classifier      │  replies, interviews, rejections
-                                       └────────────┬─────────────┘  + the sentence that matched
-                                                    ▼
-                                       ┌──────────────────────────┐
-                                       │ 5. SQLite store          │  jobs · applications · events
-                                       └────────────┬─────────────┘
-                                                    ▼
-                                       dashboard.html (funnel, timeline, gaps, rejection notes)
-```
-
-Module detail: `src/jobpipe/` with `sources.py`, `scoring.py`, `profile.py`, `pipeline.py`,
-`inbox.py`, `store.py`, `dashboard.py` and `cli.py`.
-
-## How it works
-
-1. **Fetch.** Public job-board APIs for the companies you list: Greenhouse and Lever. A local
-   JSON file can stand in for testing.
-2. **Score.** Each posting gets a score from terms like "AI engineer", "RAG", "agentic" and
-   "LLM". Title matches count more than description matches. Postings with words like
-   "intern", "director" or "sales" are excluded. Skills in the posting that are missing from your
-   profile are listed as gaps.
-3. **Draft.** The cover note uses only the title, headline and projects in `profile.json`, picking
-   the projects whose tags appear in the posting. It never claims a skill you have not listed.
-4. **Approve.** `jobpipe queue` shows the day's drafts. `jobpipe approve <id>` marks the ones you
-   want. Nothing is sent.
-5. **Track.** `jobpipe applied <id>` records a submission. `jobpipe inbox <mbox>` reads a mailbox
-   export and moves applications forward, never backward. Each change is logged with the sentence
-   that triggered it.
-6. **Explain.** For a rejection, `jobpipe why <id>` lists the likely reasons, each with its
-   sentence. Most rejection emails give no real reason, so these are hints, not facts. The
-   skill gaps show what the posting wanted that your profile does not include.
-7. **Report.** `jobpipe report` writes `dashboard.html`: counts by status, a funnel, a timeline
-   for each application, and no-response flags after 14 days.
+![Overview](docs/screenshots/desktop-overview.png)
 
 ## Run it
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-
-cp examples/profile.example.json profile.json        # edit with your real facts
-cp examples/config.example.json config.json          # add the board slugs you care about
-
-jobpipe run --config config.json                     # daily: fetch, score, queue drafts
-jobpipe serve                                        # review, approve and submit in the browser
-jobpipe queue                                        # review today's drafts
-jobpipe approve <job-id>                             # approve the ones you like
-# ...submit on the company site, then:
-jobpipe applied <job-id>
-
-jobpipe inbox ~/Downloads/inbox.mbox                 # after exporting your mail (Takeout gives mbox)
-jobpipe report --out dashboard.html && open dashboard.html
-jobpipe why <job-id>                                 # rejection hints and skill gaps
+jobpipe serve --demo          # opens on http://127.0.0.1:8766/
 ```
 
-Try it with no network access:
+`--demo` loads a clearly labelled demo run (fictional companies, DEMO badges). Demo submissions are simulated and send nothing. Remove the demo in **Settings → Clear demo data**.
+
+One process runs everything: the dashboard, the API, the submission worker and the daily scheduler. It binds to 127.0.0.1 only.
+
+## How it works
+
+1. **Rules, once.** In **Automation**, set your target roles, locations, minimum score (default 75), daily cap (default 10), allowed sponsorship (Confirmed or Likely), excluded companies and keywords, company boards and run time. In **Resume & Profile**, set your resume, profile and answer bank.
+2. **Daily run.** When automation is on, the scheduler runs discovery at your run time (or use **Run now**). Sources are the public Greenhouse, Lever, Ashby, Workable and SmartRecruiters board APIs, plus single-posting import by link. Board fetches retry with backoff, and a failed board is reported without stopping the run.
+3. **Filter and score.** Duplicates (same company, title and location) are dropped. Hard rejects are shown with reasons: internship, contract, part-time, clearance, US-citizen-only, no sponsorship, leadership role, wrong title, outside the US, on-site outside NJ or NYC, or older than 30 days. Everything else gets a score from 0 to 100 (skills 30, title 25, seniority 15, location 10, sponsorship 10, recency 10). Sponsorship is classified as Confirmed, Likely, Unknown or No, with the sentence that supports it. Unknown is listed but never prepared.
+4. **Prepare.** Each qualifying posting gets a tailored resume variant (reordered only, with a diff against your base resume), a short cover note built from your profile, and the answers that will be submitted. Work authorization is always: *"I am authorized to work in the US, and I will require H-1B sponsorship now or in the future."*
+5. **Ready to submit.** Click **Submit**, **Submit selected** or **Submit all ready**. That click is the approval. The worker completes each application on the company site, one at a time, with live progress: Queued → Opening application → Filling form → Uploading resume → Submitting → Submitted / confirmed. Confirmation text, time, final URL, screenshot, resume variant and answers are stored.
+6. **Exceptions.** A login or CAPTCHA page, an unknown required question, a missing resume, a platform with no automated route, or a submit click with no confirmation pauses only that application. It appears in **Exceptions** with the exact blocker and its packet. Nothing is bypassed.
+7. **Outcomes.** Imported emails (.eml or .mbox) are matched to an application by company, sender domain and title, classified (acknowledged, reply, assessment, interview, offer, rejection), and move the status forward only. A rejection shows the employer's stated reason when they gave one. Otherwise it shows inferences, each labelled as an inference with a confidence level and the evidence it rests on.
+
+**Guardrails:** pause, emergency stop, daily cap, duplicate blocking (an atomic claim means a second click cannot send twice), and no invented facts. The audit log records every action, and run history records every pass.
+
+## Automated submission routes
+
+| Postings | Route |
+|---|---|
+| DEMO postings | Simulated, nothing sent |
+| Greenhouse, Lever | Browser route (Playwright), when turned on in Automation. Install with `pip install playwright && playwright install chromium` |
+| LinkedIn, Indeed, everything else | Not automated. Prepared as an exception with the packet |
+
+The browser route was written for the standard Greenhouse and Lever form layouts and has not been run against live job sites. Watch the first real submission (`jobpipe serve --visible-browser`).
+
+## Tests
 
 ```bash
-jobpipe --db demo.db run --config examples/config.example.json --from-file examples/fixture_jobs.json
+pytest -q        # 27 tests: rules, scoring, sponsorship, dedupe, tailoring, upload validation,
+                 # submit states, duplicate blocking, pause and stop, retries, email matching, server auth
+ruff check src tests
 ```
 
-### Run it every day
+## Data and privacy
 
-Add a daily entry for `jobpipe run`, for example with cron:
+Your profile, resume, answers and database stay on your machine. `*.db`, `resumes/`, `screenshots/`, `.env`, `profile.json` and `*.mbox` are gitignored. Settings are in `.env.example`.
 
-```
-30 8 * * *  cd /path/to/ai-job-pipeline && .venv/bin/jobpipe run --config config.json >> run.log 2>&1
-```
+## Screenshots
 
-The run only queues drafts. It never submits, so a missed day costs nothing.
-
-## Limits
-
-- **Board coverage.** Only the Greenhouse and Lever boards you list in `config.json`. Many
-  companies use other systems, and LinkedIn and Indeed are not supported.
-- **Reply detection.** Keyword rules. They can miss unusual wording, and a reply that arrives
-  from a different domain than the company's may not match. Check the dashboard.
-- **Rejection reasons.** Hints from keywords, not explanations from the company.
-- **Matching.** Keyword based. It finds the terms you wrote in your profile, not similar ideas.
-- **Mail access.** Only an mbox file you export yourself. The tool holds no mail credentials.
-- **Testing.** The job-board code is tested on fixture payloads. It has not been run against live
-  Greenhouse or Lever in this environment.
-
-## Development
-
-```bash
-ruff check src tests && ruff format --check src tests
-pytest -q
-```
+See `docs/screenshots/` for the desktop and mobile views, including live submission progress and the exceptions queue (demo data).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT

@@ -1,54 +1,34 @@
-"""Decide which postings match an AI engineering search, and what the gaps are.
+"""Score a posting from 0 to 100 with a visible breakdown.
 
-Scoring is deliberately simple and explainable:
-- Title terms count the most (for example "AI engineer", "RAG", "agentic").
-- Description terms count less.
-- Exclusion terms (intern, director, sales) remove a job.
-- Gap analysis lists skills the posting asks for that are missing from your profile.
+Weights: skills 30, title 25, seniority 15, location 10, sponsorship 10, recency 10.
+Hard rejects are kept separate from the score: a rejected posting is shown with its reasons,
+never with a number that could make it look close to a match.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
-TARGET_TERMS = {
-    "ai engineer": 3,
-    "ml engineer": 3,
-    "machine learning engineer": 3,
-    "applied scientist": 2,
-    "llm": 2,
-    "agentic": 3,
-    "ai agent": 3,
-    "agents": 2,
-    "rag": 3,
-    "retrieval": 2,
-    "generative ai": 2,
-    "genai": 2,
-    "langchain": 2,
-    "llamaindex": 2,
-    "vector": 1,
-    "embeddings": 1,
-    "fine-tuning": 1,
-    "prompt": 1,
-    "machine learning": 2,
-    "deep learning": 1,
-    "pytorch": 1,
-    "nlp": 1,
+from .rules import (
+    classify_sponsorship,
+    hard_rejects,
+    location_fit,
+    recency_fit,
+    seniority_fit,
+    title_fit,
+)
+
+WEIGHTS = {
+    "skills": 30,
+    "title": 25,
+    "seniority": 15,
+    "location": 10,
+    "sponsorship": 10,
+    "recency": 10,
 }
-EXCLUDE_TERMS = [
-    "intern",
-    "internship",
-    "director",
-    "vp ",
-    "sales",
-    "recruiter",
-    "marketing",
-    "security clearance",
-    "staff ",
-    "principal",
-]
-# Skills to check in a posting against the profile's skills list.
+SPONSOR_POINTS = {"Confirmed": 10, "Likely": 7, "Unknown": 3, "No": 0}
+LOCATION_POINTS = {"remote": 10, "local": 10, "unclear": 5, "reject": 0}
 SKILL_VOCAB = [
     "python",
     "pytorch",
@@ -56,63 +36,112 @@ SKILL_VOCAB = [
     "langchain",
     "llamaindex",
     "rag",
+    "graph rag",
+    "neo4j",
     "vector database",
     "pinecone",
     "faiss",
-    "kubernetes",
-    "docker",
+    "embeddings",
+    "fine-tuning",
+    "evaluation",
+    "agents",
+    "agentic",
+    "fastapi",
+    "flask",
+    "rest api",
+    "azure",
     "aws",
     "gcp",
-    "azure",
+    "docker",
+    "kubernetes",
     "sql",
-    "spark",
-    "fastapi",
-    "react",
-    "evaluation",
-    "fine-tuning",
-    "agents",
+    "nlp",
     "mlops",
-    "airflow",
+    "spark",
+    "prompt engineering",
 ]
 
 
 @dataclass
-class Score:
-    total: float
-    excluded: bool
-    matched: list[str] = field(default_factory=list)
+class Assessment:
+    total: int
+    breakdown: dict[str, int]
+    notes: dict[str, str]
+    rejects: list[str]
+    sponsorship: str
+    sponsorship_evidence: str
+    matched_skills: list[str] = field(default_factory=list)
     missing_skills: list[str] = field(default_factory=list)
+    recency_note: str = ""
+    too_old: bool = False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
 
 
-def _contains(text: str, term: str) -> bool:
-    return re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text) is not None
+def _has(text: str, term: str) -> bool:
+    return re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text, re.I) is not None
 
 
-def score_job(title: str, description: str, location: str, profile_skills: set[str]) -> Score:
-    t, d = title.lower(), description.lower()
-    if any(_contains(t, term.strip()) for term in EXCLUDE_TERMS):
-        return Score(total=0.0, excluded=True)
+def skill_fit(
+    description: str, title: str, profile_skills: set[str]
+) -> tuple[int, list[str], list[str]]:
+    blob = f"{title}\n{description}".lower()
+    posted = [s for s in SKILL_VOCAB if _has(blob, s)]
+    have = {s.lower() for s in profile_skills}
+    matched = [s for s in posted if s in have]
+    missing = [s for s in posted if s not in have]
+    if not posted:
+        return 15, matched, missing  # nothing specific to check: neutral
+    return round(WEIGHTS["skills"] * len(matched) / len(posted)), matched, missing
 
-    total = 0.0
-    matched = []
-    for term, weight in TARGET_TERMS.items():
-        in_title = _contains(t, term)
-        in_desc = _contains(d, term)
-        if in_title:
-            total += weight * 2
-        elif in_desc:
-            total += weight * 0.5
-        if in_title or in_desc:
-            matched.append(term)
 
-    posted_skills = [s for s in SKILL_VOCAB if _contains(d, s) or _contains(t, s)]
-    missing = sorted(s for s in posted_skills if s not in profile_skills)
-    if "remote" in location.lower():
-        total += 1
+def assess(
+    title: str,
+    description: str,
+    location: str,
+    posted: str,
+    profile_skills: set[str],
+    today=None,
+) -> Assessment:
+    rejects = hard_rejects(title, description, location)
+    sponsor = classify_sponsorship(description)
+    skills, matched, missing = skill_fit(description, title, profile_skills)
+    t_pts, t_note = title_fit(title, description)
+    s_pts, s_note = seniority_fit(title)
+    loc = location_fit(location, description)
+    r_pts, r_note, too_old = recency_fit(posted, today)
+    if too_old:
+        rejects.append("posting is older than 30 days")
 
-    return Score(
-        total=round(min(total, 30.0), 1),
-        excluded=False,
-        matched=matched,
+    breakdown = {
+        "skills": skills,
+        "title": t_pts,
+        "seniority": s_pts,
+        "location": LOCATION_POINTS[loc.fit],
+        "sponsorship": SPONSOR_POINTS[sponsor.level],
+        "recency": r_pts,
+    }
+    notes = {
+        "skills": f"{len(matched)} of {len(matched) + len(missing)} posted skills in your profile"
+        if (matched or missing)
+        else "no specific skills named",
+        "title": t_note,
+        "seniority": s_note,
+        "location": loc.note,
+        "sponsorship": f"{sponsor.level} sponsorship",
+        "recency": r_note,
+    }
+    total = sum(breakdown.values()) if not rejects else 0
+    return Assessment(
+        total=min(total, 100),
+        breakdown=breakdown,
+        notes=notes,
+        rejects=rejects,
+        sponsorship=sponsor.level,
+        sponsorship_evidence=sponsor.evidence,
+        matched_skills=matched,
         missing_skills=missing,
+        recency_note=r_note,
+        too_old=too_old,
     )
