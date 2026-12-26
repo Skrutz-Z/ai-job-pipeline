@@ -198,3 +198,75 @@ def test_required_empty_fields_block_submit():
         {"label": "cover", "required": False, "value": ""},
     ]
     assert find_missing_required(fields) == ["org"]
+
+
+import base64  # noqa: E402
+
+from jobpipe.app import MAX_RESUME_BYTES, ResumeError, save_resume  # noqa: E402
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def test_resume_accepts_real_pdf_and_stores_it_under_a_safe_name(tmp_path):
+    path = save_resume(tmp_path / "r", "Ada Resume (final).pdf", b"%PDF-1.4 minimal")
+    assert path.exists()
+    assert "(" not in path.name and " " not in path.name
+    assert path.name.endswith("Ada_Resume__final_.pdf")
+
+
+def test_resume_rejects_wrong_contents_and_bad_extensions(tmp_path):
+    with pytest.raises(ResumeError, match="do not match"):
+        save_resume(tmp_path, "cv.pdf", b"<html>not a pdf</html>")
+    with pytest.raises(ResumeError, match="PDF or DOCX"):
+        save_resume(tmp_path, "cv.exe", b"MZ")
+    with pytest.raises(ResumeError, match="5 MB"):
+        save_resume(tmp_path, "cv.pdf", b"%PDF" + b"0" * MAX_RESUME_BYTES)
+
+
+def test_resume_upload_route_saves_and_listing_shows_name(tmp_path):
+    store = _store(tmp_path)
+    c = Controller(store, FakeAuto(), resume_dir=tmp_path / "resumes")
+    status, body = c.act("resume", {"filename": "cv.pdf", "content_b64": _b64(b"%PDF-1.7 data")})
+    assert status == 200 and body["name"].endswith("cv.pdf")
+    assert c.listing()["resume"]["name"].endswith("cv.pdf")
+    status, body = c.act("resume", {"filename": "cv.pdf", "content_b64": "!!not base64!!"})
+    assert status == 400
+    store.close()
+
+
+def test_contact_saved_in_settings_is_used_for_submit(tmp_path):
+    store = _store(tmp_path)
+    c = Controller(
+        store,
+        FakeAuto(),
+        contact={"name": "Profile Name", "email": "old@example.com"},
+        resume_dir=tmp_path / "resumes",
+    )
+    assert (
+        c.act("contact", {"name": "Ada Lovelace", "email": "ada@example.com", "phone": "+1 555"})[0]
+        == 200
+    )
+    merged = c.contact_for_submit()
+    assert merged["name"] == "Ada Lovelace"
+    assert merged["email"] == "ada@example.com"
+    store.close()
+
+
+def test_resume_path_reaches_the_submitter(tmp_path):
+    store = _store(tmp_path)
+    _seed(store)
+    seen = {}
+
+    class Capture(FakeAuto):
+        def submit(self, job, draft, contact):
+            seen.update(contact)
+            return SubmitResult(True, "Submitted: confirmation text found on the page.")
+
+    c = Controller(store, Capture(), resume_dir=tmp_path / "resumes")
+    c.act("resume", {"filename": "cv.pdf", "content_b64": _b64(b"%PDF-1.7 data")})
+    _approved(c, store)
+    c.act("submit", {"job_id": "g:1", "draft_sha256": draft_hash(store.get_job("g:1")["draft"])})
+    assert seen["resume_path"].endswith("cv.pdf")
+    store.close()

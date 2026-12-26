@@ -7,21 +7,50 @@ submits are capped per day. The server binds to 127.0.0.1.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
+import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from .store import Store
 from .submit import ManualSubmitter, Submitter
+from .ui import PAGE
 
 MAX_BODY_BYTES = 20_000
+MAX_RESUME_BYTES = 5 * 1024 * 1024
+MAX_RESUME_BODY_BYTES = 8 * 1024 * 1024  # base64 adds about a third
 MAX_DRAFT_CHARS = 8_000
+CONTACT_FIELDS = ("name", "email", "phone")
+RESUME_TYPES = {".pdf": b"%PDF", ".docx": b"PK\x03\x04"}
 
 
 def draft_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class ResumeError(ValueError):
+    pass
+
+
+def save_resume(folder: Path, filename: str, data: bytes) -> Path:
+    """Check the file type and size, then store it under a safe name. Raises ResumeError."""
+    suffix = Path(filename).suffix.lower()
+    if suffix not in RESUME_TYPES:
+        raise ResumeError("Choose a PDF or DOCX file.")
+    if len(data) == 0 or len(data) > MAX_RESUME_BYTES:
+        raise ResumeError("The resume must be between 1 byte and 5 MB.")
+    if not data.startswith(RESUME_TYPES[suffix]):
+        raise ResumeError("The file contents do not match its extension.")
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name)[:80] or f"resume{suffix}"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{hashlib.sha256(data).hexdigest()[:10]}-{safe}"
+    target.write_bytes(data)
+    return target
 
 
 class Controller:
@@ -31,16 +60,33 @@ class Controller:
         submitter: Submitter | None = None,
         contact: dict | None = None,
         max_auto_per_day: int = 5,
+        resume_dir: str | Path = "resumes",
     ) -> None:
         self.store = store
         self.submitter = submitter or ManualSubmitter()
         self.contact = contact or {}
         self.max_auto_per_day = max_auto_per_day
+        self.resume_dir = Path(resume_dir)
         self._lock = threading.Lock()  # one SQLite connection shared by request threads
 
     def listing(self) -> dict:
         with self._lock:
             return self._listing()
+
+    def contact_for_submit(self) -> dict:
+        merged = dict(self.contact)
+        for field_name in CONTACT_FIELDS:
+            saved = self.store.get_setting(f"contact.{field_name}")
+            if saved:
+                merged[field_name] = saved
+        merged["resume_path"] = self.store.get_setting("resume_path") or merged.get(
+            "resume_path", ""
+        )
+        return merged
+
+    def _resume_name(self) -> str | None:
+        path = self.store.get_setting("resume_path")
+        return Path(path).name.split("-", 1)[-1] if path else None
 
     def _listing(self) -> dict:
         rows = []
@@ -53,6 +99,8 @@ class Controller:
             "submitter": self.submitter.name,
             "auto_today": self.store.count_auto_today(),
             "auto_limit": self.max_auto_per_day,
+            "resume": {"name": self._resume_name()},
+            "contact": {f: self.store.get_setting(f"contact.{f}") for f in CONTACT_FIELDS},
             "applications": rows,
         }
 
@@ -61,6 +109,24 @@ class Controller:
             return self._act(action, body)
 
     def _act(self, action: str, body: dict) -> tuple[int, dict]:
+        if action == "contact":
+            for field_name in CONTACT_FIELDS:
+                value = str(body.get(field_name, "")).strip()[:200]
+                self.store.set_setting(f"contact.{field_name}", value)
+            return 200, {"ok": True}
+        if action == "resume":
+            try:
+                raw = base64.b64decode(str(body.get("content_b64", "")), validate=True)
+                path = save_resume(self.resume_dir, str(body.get("filename", "")), raw)
+            except (ValueError, binascii.Error) as exc:
+                return 400, {
+                    "error": str(exc)
+                    if isinstance(exc, ResumeError)
+                    else "Could not read that file."
+                }
+            self.store.set_setting("resume_path", str(path))
+            return 200, {"ok": True, "name": path.name.split("-", 1)[-1]}
+
         job_id = str(body.get("job_id", ""))
         row = self.store.get_job(job_id) if job_id else None
         if row is None:
@@ -107,7 +173,7 @@ class Controller:
                 }
             if self.store.count_auto_today() >= self.max_auto_per_day:
                 return 429, {"error": "daily automated submit limit reached"}
-            result = self.submitter.submit(dict(row), row["draft"], self.contact)
+            result = self.submitter.submit(dict(row), row["draft"], self.contact_for_submit())
             if result.ok:
                 self.store.set_status(job_id, "applied", f"auto-submitted: {result.message}")
                 self.store.log_event(job_id, "auto-submitted", result.message)
@@ -121,121 +187,6 @@ class Controller:
             }
 
         return 404, {"error": "unknown action"}
-
-
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Job pipeline: review and submit</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:1000px;margin:1.5rem auto;padding:0 1rem;color:#1b1b1b}
-h2{margin-top:2rem;border-bottom:1px solid #ddd;padding-bottom:.3rem}
-.card{border:1px solid #ddd;border-radius:8px;padding:.9rem 1rem;margin:.7rem 0}
-.muted{color:#666;font-size:.9rem} .gaps{color:#9a5b00;font-size:.9rem}
-textarea{width:100%;min-height:150px;font:inherit;padding:.5rem;box-sizing:border-box}
-button{margin:.3rem .3rem 0 0;padding:.4rem .9rem;font:inherit;cursor:pointer}
-button.primary{background:#1d4ed8;color:#fff;border:0;border-radius:6px}
-button:disabled{opacity:.45;cursor:not-allowed}
-.pill{font-size:.8rem;padding:.1rem .5rem;border-radius:999px;background:#eef;margin-right:.4rem}
-.s-applied{background:#dfd}.s-submit_failed,.s-rejected{background:#fdd}.s-approved{background:#ffe9b3}
-.err{color:#b00020;margin:.4rem 0}
-details summary{cursor:pointer;color:#333}
-</style></head><body>
-<h1>Job pipeline</h1>
-<p class="muted" id="status">Loading...</p>
-<p class="muted">Nothing is submitted unless you click Submit on an approved draft. Automated submit is off unless the server was started with the playwright submitter.</p>
-<div id="err" class="err"></div>
-<h2>Waiting for your review</h2><div id="queued"></div>
-<h2>Approved, ready to submit</h2><div id="approved"></div>
-<h2>Submitted</h2><div id="applied"></div>
-<h2>Other</h2><div id="other"></div>
-<script>
-const TOKEN = __TOKEN__;
-const SECTIONS = {queued: "queued", approved: "approved", applied: "applied"};
-const $ = (id) => document.getElementById(id);
-function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
-async function api(path, body) {
-  const res = await fetch(path, {method: body ? "POST" : "GET",
-    headers: {"content-type": "application/json", "x-dashboard-token": TOKEN},
-    body: body ? JSON.stringify(body) : undefined});
-  const data = await res.json();
-  return {ok: res.ok, status: res.status, data};
-}
-async function act(action, body) {
-  $("err").textContent = "";
-  const r = await api("/api/" + action, body);
-  if (!r.ok) $("err").textContent = (r.data.error || "Request failed") + " (" + r.status + ")";
-  await load();
-}
-function button(label, onClick, opts = {}) {
-  const b = el("button", opts.primary ? "primary" : "", label);
-  b.disabled = !!opts.disabled;
-  if (opts.title) b.title = opts.title;
-  b.onclick = onClick;
-  return b;
-}
-function card(app, controls) {
-  const c = el("div", "card");
-  const top = el("div");
-  top.appendChild(el("span", "pill s-" + app.status, app.status));
-  top.appendChild(el("strong", "", app.title + " at " + app.company));
-  top.appendChild(el("span", "muted", "  score " + app.score));
-  c.appendChild(top);
-  c.appendChild(el("div", "gaps", app.missing ? "Skill gaps to be ready for: " + app.missing : "No skill gaps found"));
-  const link = el("a", "", "Open posting"); link.href = app.url; link.target = "_blank"; link.rel = "noopener noreferrer";
-  c.appendChild(el("div", "", "")); c.lastChild.appendChild(link);
-  const details = el("details"); details.appendChild(el("summary", "", "Draft note and history"));
-  const area = el("textarea"); area.value = app.draft || ""; area.readOnly = app.status === "applied" || app.status === "skipped";
-  details.appendChild(area);
-  const save = button("Save draft edits", () => act("draft", {job_id: app.id, draft: area.value}), {disabled: area.readOnly});
-  details.appendChild(save);
-  const hist = el("ul", "muted");
-  for (const ev of app.events) hist.appendChild(el("li", "", ev.occurred.slice(0, 16) + "  " + ev.kind + "  " + ev.detail));
-  details.appendChild(hist);
-  c.appendChild(details);
-  for (const b of controls(area)) c.appendChild(b);
-  return c;
-}
-function controlsFor(app) {
-  if (app.status === "queued") return (area) => [
-    button("Approve this draft", () => act("approve", {job_id: app.id}), {primary: true}),
-    button("Skip", () => { if (confirm("Skip " + app.title + " at " + app.company + "?")) act("skip", {job_id: app.id}); })];
-  if (app.status === "approved") return (area) => {
-    const auto = app.submitter === "playwright";
-    const submitBtn = button("Submit application", () => {
-      const preview = area.value.slice(0, 400);
-      const msg = "Submit to " + app.company + " for " + app.title + "?\\n\\nThis sends the draft below, exactly as shown, through the automated browser.\\n\\n" + preview;
-      if (confirm(msg)) act("submit", {job_id: app.id, draft_sha256: app.draft_sha256});
-    }, {primary: true, disabled: !auto || app.auto_remaining <= 0,
-        title: auto ? "Uses the automated browser; you confirm first" : "Automated submit is off. Use manual mode."});
-    return [submitBtn,
-      button("I submitted it myself", () => {
-        if (confirm("Record that you already submitted this on the company site?")) act("manual", {job_id: app.id});
-      }),
-      button("Skip", () => { if (confirm("Skip this application?")) act("skip", {job_id: app.id}); })];
-  };
-  return () => [];
-}
-function render(data) {
-  const apps = data.applications.map((a) => Object.assign(a, {submitter: data.submitter,
-    auto_remaining: data.auto_limit - data.auto_today}));
-  $("status").textContent = "Submitter: " + data.submitter + " · automated submits today " + data.auto_today + " of " + data.auto_limit;
-  const groups = {queued: [], approved: [], applied: [], other: []};
-  for (const a of apps) (groups[SECTIONS[a.status]] || groups.other).push(a);
-  for (const key of ["queued", "approved", "applied", "other"]) {
-    const box = $(key);
-    box.replaceChildren();
-    if (!groups[key].length) box.appendChild(el("p", "muted", "Nothing here."));
-    for (const a of groups[key]) box.appendChild(card(a, controlsFor(a)));
-  }
-}
-async function load() {
-  const r = await api("/api/applications");
-  if (!r.ok) { $("err").textContent = "Could not load: " + (r.data.error || r.status); return; }
-  render(r.data);
-}
-load();
-</script></body></html>
-"""
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -293,7 +244,8 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("content-length", "0"))
         except ValueError:
             length = -1
-        if length < 0 or length > MAX_BODY_BYTES:
+        limit = MAX_RESUME_BODY_BYTES if self.path == "/api/resume" else MAX_BODY_BYTES
+        if length < 0 or length > limit:
             self._json(413, {"error": "request too large"})
             return
         try:

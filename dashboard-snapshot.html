@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Job pipeline dashboard</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1b1b1b}
+.kpis{display:flex;gap:.6rem;flex-wrap:wrap} .kpi{border:1px solid #ddd;border-radius:8px;padding:.6rem 1rem;min-width:110px}
+.kpi b{font-size:1.5rem;display:block} .muted{color:#666;font-size:.9rem}
+.app{border:1px solid #ddd;border-radius:8px;padding:.7rem 1rem;margin:.6rem 0}
+.st{font-size:.8rem;padding:.15rem .5rem;border-radius:999px;background:#eef;margin-right:.4rem}
+.st-rejected{background:#fdd} .st-interview,.st-offer{background:#dfd} .st-no_response{background:#eee}
+pre{background:#f6f6f6;padding:.6rem;white-space:pre-wrap}
+</style></head><body>
+<h1>Job pipeline</h1>
+<p class="muted">Generated 2026-12-26. Counts reflect what your approved applications have reached so far.</p>
+<div class="kpis"><div class='kpi'><b>1</b><span>approved</span></div><div class='kpi'><b>1</b><span>queued</span></div></div>
+<h2>Funnel</h2><ul><li>applied: 0</li><li>acknowledged: 0</li><li>replied: 0</li><li>interview: 0</li><li>offer: 0</li></ul>
+<h2>Applications</h2><details class='app'><summary><span class='st st-queued'>queued</span> <b>Machine Learning Engineer, RAG</b> at Example Labs <span class='muted'>score 21.0</span></summary><p><a href='https://example.invalid/jobs/1'>Posting</a> · applied - · gaps: none</p><h4>Timeline</h4><ul><li class='muted'>No events yet.</li></ul><h4>Draft note</h4><pre>Dear Example Labs hiring team,
+
+I am applying for the Machine Learning Engineer, RAG role. I work as an AI engineer who builds retrieval-augmented and agentic LLM systems.
+The posting&#x27;s focus on python, pytorch, langchain, vector database matches work I have done.
+- Retrieval evaluation bench: measured retrieval quality with recall and MRR across chunking strategies (https://github.com/you/rag-eval-bench)
+- Agentic intent router: routed free-text requests to tools with confidence thresholds and approvals (https://github.com/you/agentic-intent-router)
+
+Thank you for your time. I would welcome a conversation.
+
+Your Name</pre></details><details class='app'><summary><span class='st st-approved'>approved</span> <b>Applied AI Engineer</b> at Northwind Data <span class='muted'>score 10.5</span></summary><p><a href='https://example.invalid/jobs/4'>Posting</a> · applied - · gaps: kubernetes, spark</p><h4>Timeline</h4><ul><li><span class='muted'>2026-12-26T12:37</span> <b>approved</b> approved by you</li></ul><h4>Draft note</h4><pre>Dear Northwind Data hiring team,
+
+I am applying for the Applied AI Engineer role. I work as an AI engineer who builds retrieval-augmented and agentic LLM systems.
+The posting&#x27;s focus on fastapi, evaluation matches work I have done.
+- Retrieval evaluation bench: measured retrieval quality with recall and MRR across chunking strategies (https://github.com/you/rag-eval-bench)
+- Agentic intent router: routed free-text requests to tools with confidence thresholds and approvals (https://github.com/you/agentic-intent-router)
+
+Thank you for your time. I would welcome a conversation.
+
+Your Name</pre></details>
+</body></html>

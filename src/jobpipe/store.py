@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS applications (
     job_id TEXT PRIMARY KEY REFERENCES jobs(id), status TEXT NOT NULL,
     draft TEXT DEFAULT '', applied_on TEXT, updated TEXT, notes TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY, value TEXT
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT REFERENCES jobs(id),
     occurred TEXT, kind TEXT, detail TEXT
@@ -179,3 +182,15 @@ class Store:
             (f"{today}%",),
         ).fetchone()
         return int(row["n"])
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        self.conn.commit()
