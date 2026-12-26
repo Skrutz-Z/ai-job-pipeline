@@ -9,7 +9,7 @@ A local command center that finds AI and LLM engineering roles every day, filter
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-jobpipe serve --demo          # opens on http://127.0.0.1:8766/
+jobpipe serve --demo          # opens on http://127.0.0.1:8766/ (on Windows, double-click start.bat)
 ```
 
 `--demo` loads a clearly labelled demo run (fictional companies, DEMO badges). Demo submissions are simulated and send nothing. Remove the demo in **Settings → Clear demo data**.
