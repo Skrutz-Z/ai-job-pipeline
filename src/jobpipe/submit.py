@@ -359,28 +359,44 @@ def _captcha_challenge_visible(page) -> bool:
 
 
 def _choose_combobox(page, selector: str, value: str) -> bool:
-    """Open a searchable dropdown, type the answer, and click the matching visible option.
-
-    Only options inside an open listbox that are visible count: the phone field keeps a hidden
-    country list built from the same option elements."""
+    """Open a searchable dropdown, type the answer, and click the matching option in that
+    dropdown's own list (found through aria-controls). Never presses Enter, which could submit."""
     box = page.locator(selector).first
     if box.count() == 0:
         return False
     box.scroll_into_view_if_needed(timeout=5000)
     box.click(timeout=5000)
-    box.fill("")
-    box.type(str(value), delay=20)
-    options = page.locator('[role="listbox"] [role="option"]:visible')
-    try:
-        options.first.wait_for(timeout=4000)
-    except Exception:  # noqa: BLE001 - nothing matched what was typed
+    page.wait_for_timeout(300)
+    if box.is_editable():
+        box.press_sequentially(str(value), delay=25)
+        page.wait_for_timeout(500)
+    list_id = box.get_attribute("aria-controls")
+    if not list_id:
         page.keyboard.press("Escape")
         return False
-    exact = options.filter(has_text=re.compile(rf"^\s*{re.escape(str(value))}\s*$", re.I))
+    options = page.locator(f'[id="{list_id}"] [role="option"]')
+    if options.count() == 0:
+        page.keyboard.press("Escape")
+        return False
+    wanted = re.compile(r"^\s*" + re.escape(str(value)) + r"\s*$", re.I)
+    exact = options.filter(has_text=wanted)
     target = exact.first if exact.count() else options.first
     target.click(timeout=5000)
     page.wait_for_timeout(300)
     return True
+
+
+def _type_text(page, selector: str, value: str) -> bool:
+    """Type like a person so the page's own state sees the value, then read it back."""
+    field = page.locator(selector).first
+    if field.count() == 0:
+        return False
+    field.scroll_into_view_if_needed(timeout=5000)
+    field.click(timeout=5000)
+    field.fill("")
+    field.press_sequentially(str(value), delay=8)
+    page.wait_for_timeout(150)
+    return field.input_value().strip() == str(value).strip()
 
 
 EMPTY_REQUIRED_JS = """() => [...document.querySelectorAll(
@@ -410,8 +426,12 @@ def _fill_greenhouse(page, form: list[dict], contact: dict) -> str:
     for field_id, value in basics.items():
         value = planned.get(field_id, {}).get("answer", value)
         try:
-            if value and page.query_selector(f"#{field_id}"):
-                page.fill(f"#{field_id}", str(value), timeout=5000)
+            if (
+                value
+                and page.query_selector(f"#{field_id}")
+                and not _type_text(page, f"#{field_id}", value)
+            ):
+                missing.append(field_id.replace("_", " "))
         except Exception:  # noqa: BLE001
             missing.append(field_id.replace("_", " "))
     try:
@@ -440,8 +460,7 @@ def _fill_greenhouse(page, form: list[dict], contact: dict) -> str:
                     el.select_option(label=str(value), timeout=5000)
                     ok = True
                 else:
-                    el.fill(str(value), timeout=5000)
-                    ok = True
+                    ok = _type_text(page, selector, value)
         except Exception:  # noqa: BLE001 - one stuck field is reported by name
             ok = False
         if not ok:
