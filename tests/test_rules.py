@@ -92,3 +92,18 @@ def test_work_authorization_answer_is_exact_and_unknowns_flagged():
     auth = next(r for r in rows if r["key"] == "work_authorization")
     assert auth["answer"] == WORK_AUTH_ANSWER
     assert next(r for r in rows if r["key"] == "salary_expectation")["needs_you"] is True
+
+
+def test_titles_match_the_users_role_list():
+    from jobpipe.rules import match_role
+    from jobpipe.store import DEFAULT_RULES
+
+    roles = DEFAULT_RULES["target_roles"]
+    assert match_role("Senior LLMOps Engineer", roles) == "LLMOps Engineer"
+    assert (
+        match_role("GenAI Solutions Architect, Public Sector", roles) == "GenAI Solutions Architect"
+    )
+    assert match_role("Knowledge Graph Engineer", roles) == "Knowledge Graph Engineer"
+    assert match_role("Data Analyst", roles) is None
+    assert match_role("Software Engineer", roles) is None
+    assert any("target roles" in r for r in hard_rejects("Data Analyst", "", "Remote - US", roles))

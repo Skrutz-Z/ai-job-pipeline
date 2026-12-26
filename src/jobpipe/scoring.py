@@ -103,11 +103,12 @@ def assess(
     posted: str,
     profile_skills: set[str],
     today=None,
+    target_roles: list[str] | None = None,
 ) -> Assessment:
-    rejects = hard_rejects(title, description, location)
+    rejects = hard_rejects(title, description, location, target_roles)
     sponsor = classify_sponsorship(description)
     skills, matched, missing = skill_fit(description, title, profile_skills)
-    t_pts, t_note = title_fit(title, description)
+    t_pts, t_note = title_fit(title, description, target_roles)
     s_pts, s_note = seniority_fit(title)
     loc = location_fit(location, description)
     r_pts, r_note, too_old = recency_fit(posted, today)

@@ -110,7 +110,51 @@ CONTRACT_TITLE = re.compile(r"\b(contract|contractor|temporary|temp)\b(?![- ]to[
 TITLE_ONLY = {"internship", "leadership role", "outside target role"}
 
 
-def hard_rejects(title: str, description: str, location: str) -> list[str]:
+_ROLE_NORM = [
+    (r"generative ai|gen[- ]ai", "genai"),
+    (r"machine learning", "ml"),
+    (r"large language models?|\bllms\b", "llm"),
+    (r"natural language processing", "nlp"),
+    (r"knowledge graphs?", "knowledgegraph"),
+    (r"\ba\.i\.", "ai"),
+]
+
+
+def _role_tokens(text: str) -> set[str]:
+    t = text.lower()
+    for pattern, repl in _ROLE_NORM:
+        t = re.sub(pattern, repl, t)
+    return set(re.findall(r"[a-z0-9+]+", t))
+
+
+def expand_roles(roles: list[str]) -> list[str]:
+    """'MLOps / LLMOps Engineer' becomes 'MLOps Engineer' and 'LLMOps Engineer'."""
+    out = []
+    for role in roles:
+        parts = [p.strip() for p in role.split("/") if p.strip()]
+        if len(parts) > 1:
+            last = parts[-1].split()[-1]
+            for part in parts:
+                out.append(part if part.split()[-1].lower() == last.lower() else f"{part} {last}")
+        elif parts:
+            out.append(parts[0])
+    return out
+
+
+def match_role(title: str, roles: list[str]) -> str | None:
+    """Return the most specific target role whose words all appear in the title."""
+    words = _role_tokens(title)
+    best = None
+    for role in expand_roles(roles):
+        need = _role_tokens(role)
+        if need and need <= words and (best is None or len(need) > len(_role_tokens(best))):
+            best = role
+    return best
+
+
+def hard_rejects(
+    title: str, description: str, location: str, roles: list[str] | None = None
+) -> list[str]:
     reasons = []
     blob = f"{title}\n{description}"
     for label, pattern in _HARD:
@@ -120,7 +164,10 @@ def hard_rejects(title: str, description: str, location: str) -> list[str]:
     loc_check = location_fit(location, description)
     if loc_check.fit == "reject":
         reasons.append(loc_check.note)
-    if not TARGET_TITLE.search(title) and not (
+    if roles:
+        if match_role(title, roles) is None:
+            reasons.append("title is not one of your target roles")
+    elif not TARGET_TITLE.search(title) and not (
         re.search(r"\b(machine learning|ml|ai|data science)\b", title, re.I)
         and LLM_FOCUS.search(description)
     ):
@@ -161,8 +208,15 @@ def location_fit(location: str, description: str = "") -> Location:
     return Location("unclear", "location is not stated clearly")
 
 
-def title_fit(title: str, description: str) -> tuple[int, str]:
+def title_fit(title: str, description: str, roles: list[str] | None = None) -> tuple[int, str]:
     """Return (points out of 25, label)."""
+    if roles:
+        role = match_role(title, roles)
+        if role is None:
+            return 0, "not one of your target roles"
+        if _role_tokens(role) <= {"ml", "engineer"} and not LLM_FOCUS.search(description):
+            return 20, f"matches {role} (no LLM focus in the posting)"
+        return 25, f"matches your role: {role}"
     if re.search(
         r"\b(ai|llm|generative ai|genai|gen ai|applied ai)\b[^a-z]{0,3}(engineer|developer)",
         title,

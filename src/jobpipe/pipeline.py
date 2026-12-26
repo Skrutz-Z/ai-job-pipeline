@@ -108,7 +108,15 @@ def run_pipeline(
         report.new += 1
 
         extra = _filters(job, rules)
-        result = assess(job.title, job.description, job.location, job.posted, skills, today)
+        result = assess(
+            job.title,
+            job.description,
+            job.location,
+            job.posted,
+            skills,
+            today,
+            rules.get("target_roles"),
+        )
         rejects = extra + result.rejects
         if rejects:
             payload = result.to_dict()
